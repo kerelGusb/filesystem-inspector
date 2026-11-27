@@ -28,9 +28,13 @@ class SourceRange:
 
 
 class Context:
-    def __init__(self, id, label):
+    def __init__(self, id, label, kind="current", scope_id=None, state_token=None, diagnostics=()):
         self.id = id
         self.label = label
+        self.kind = kind
+        self.scope_id = scope_id
+        self.state_token = state_token
+        self.diagnostics = diagnostics
         self._validate()
 
     def _validate(self):
@@ -73,13 +77,15 @@ class Field:
 
 
 class Node:
-    def __init__(self, ref, title, kind, fields=(), ranges=(), diagnostics=()):
+    def __init__(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), actions=()):
         self.ref = ref
         self.title = title
         self.kind = kind
         self.fields = fields
         self.ranges = ranges
         self.diagnostics = diagnostics
+        self.views = views
+        self.actions = actions
         self._validate()
 
     def _validate(self):
@@ -88,11 +94,12 @@ class Node:
 
 
 class Link:
-    def __init__(self, label, relation, target, target_has_links=None):
+    def __init__(self, label, relation, target, target_has_links=None, path=()):
         self.label = label
         self.relation = relation
         self.target = target
         self.target_has_links = target_has_links
+        self.path = tuple(path)
         self._validate()
 
     def _validate(self):
@@ -100,3 +107,8 @@ class Link:
         _nonempty(self.relation, "link relation")
         if self.target_has_links is not None and not isinstance(self.target_has_links, bool):
             raise ValueError("target_has_links must be a boolean or None")
+        if self.path and (self.path[-1] != self.target or any(
+            not isinstance(ref, NodeRef) or ref.session_id != self.target.session_id or ref.context_id != self.target.context_id
+            for ref in self.path
+        )):
+            raise ValueError("Navigation path must lead to the target in the same session and context")

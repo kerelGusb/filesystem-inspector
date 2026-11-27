@@ -2,7 +2,7 @@ from collections import OrderedDict
 from uuid import uuid4
 
 from fs_inspector.core.models import Context, Field, Link, Node, NodeRef, SourceRange
-from fs_inspector.core.plugin_api import API_VERSION, FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
+from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
 from fs_inspector.plugins.fat32_boot import Fat32BootSector, Fat32FsInfo, Fat32Layout, boot_node
 from fs_inspector.plugins.fat32_data import Fat32FileReader
 from fs_inspector.plugins.fat32_directories import Fat32DirectoryReader
@@ -10,7 +10,7 @@ from fs_inspector.plugins.fat32_table import Fat32TableReader, entry_kind
 
 
 class Fat32Plugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("fat32", "FAT32", "0.1.0", API_VERSION)
+    descriptor = PluginDescriptor("fat32", "FAT32", "0.1.0", 2)
 
     def probe(self, input_set, limits):
         source_id = input_set.source_ids[0]

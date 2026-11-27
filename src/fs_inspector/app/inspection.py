@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import RLock
 
 from fs_inspector.core.discovery import discover_plugins
 from fs_inspector.core.image_reader import FileImageReader
@@ -15,11 +16,13 @@ class InspectionError(ValueError):
 
 
 class OpenedImage:
-    def __init__(self, path, plugin_name, source_id, root_nodes):
+    def __init__(self, path, plugin_name, source_id, root_nodes, contexts=(), context_id=None):
         self.path = path
         self.plugin_name = plugin_name
         self.source_id = source_id
         self.root_nodes = root_nodes
+        self.contexts = contexts
+        self.context_id = context_id
 
 
 class InspectionController:
@@ -27,6 +30,9 @@ class InspectionController:
         self._reader = None
         self._sources = None
         self._session = None
+        self._lock = RLock()
+        self._contexts = ()
+        self.context_id = None
 
     def open_image(self, path):
         self.close()
@@ -42,6 +48,7 @@ class InspectionController:
             discovery = discover_plugins()
             reasons = [diagnostic.message for diagnostic in discovery.diagnostics]
             supported = []
+            metadata_only = []
             for plugin in discovery.plugins:
                 try:
                     result = plugin.probe(sources, ProbeLimits())
@@ -54,7 +61,11 @@ class InspectionController:
                         supported.append((plugin, candidate))
                     else:
                         reasons.extend(candidate.diagnostics)
+                        if candidate.status in ("partial", "needs_sources") and "metadata_only" in candidate.open_modes:
+                            metadata_only.append((plugin, candidate))
 
+            if not supported:
+                supported = metadata_only
             if not supported:
                 detail = "; ".join(reasons) or "no installed plugin recognized the image"
                 raise ImageOpenError(f"Cannot inspect {image_path.name}: {detail}")
@@ -65,18 +76,24 @@ class InspectionController:
                 )
 
             plugin, candidate = supported[0]
-            session = plugin.open(sources, candidate.candidate_id, {})
+            options = {} if candidate.status == "supported" else {"mode": "metadata_only"}
+            session = plugin.open(sources, candidate.candidate_id, options)
             contexts = session.contexts()
-            if len(contexts) != 1:
-                raise ImageOpenError("The prototype requires exactly one inspection context") # TODO: support multiple contexts
-            refs = session.roots(contexts[0].id)
+            if not contexts or len({c.id for c in contexts}) != len(contexts):
+                raise ImageOpenError("Plugin returned missing or duplicate contexts")
+            context_id = session.default_context_id or contexts[0].id
+            if context_id not in {c.id for c in contexts}:
+                raise ImageOpenError("Plugin returned an unknown default context")
+            refs = session.roots(context_id)
             if not refs:
                 raise ImageOpenError("The selected plugin returned no root structures")
             nodes = tuple(session.get_node(ref) for ref in refs)
             self._reader = reader
             self._sources = sources
             self._session = session
-            return OpenedImage(image_path, plugin.descriptor.name, sources.source_ids[0], nodes)
+            self._contexts = contexts
+            self.context_id = context_id
+            return OpenedImage(image_path, plugin.descriptor.name, sources.source_ids[0], nodes, contexts, context_id)
         except Exception as exc:
             try:
                 if session is not None:
@@ -88,20 +105,42 @@ class InspectionController:
             raise ImageOpenError(f"Cannot inspect image {image_path}: {exc}") from exc
 
     def get_node(self, ref):
-        if self._session is None:
-            raise RuntimeError("No image is open")
-        try:
-            return self._session.get_node(ref)
-        except (OSError, EOFError, ValueError, KeyError) as exc:
-            raise self._inspection_error("structure", ref, exc) from exc
+        return self._request("get_node", ref)
 
     def list_links(self, ref, cursor, limit):
-        if self._session is None:
-            raise RuntimeError("No image is open")
-        try:
-            return self._session.list_links(ref, cursor, limit)
-        except (OSError, EOFError, ValueError, KeyError) as exc:
-            raise self._inspection_error("links for", ref, exc) from exc
+        return self._request("list_links", ref, cursor, limit)
+
+    def get_byte_view(self, view_id):
+        return self._request("get_byte_view", view_id)
+
+    def read_view(self, view_id, offset, length):
+        return self._request("read_view", view_id, offset, length)
+
+    def _request(self, method, *args):
+        with self._lock:
+            if self._session is None:
+                raise InspectionError("No image is open")
+            try:
+                return getattr(self._session, method)(*args)
+            except (OSError, EOFError, ValueError, KeyError, NotImplementedError) as exc:
+                if hasattr(args[0], "key"):
+                    raise self._inspection_error("structure", args[0], exc) from exc
+                key = getattr(args[0], "key", str(args[0]))
+                raise InspectionError(f"Cannot inspect {key}: {exc}") from exc
+
+    def set_context(self, context_id):
+        with self._lock:
+            if self._session is None or context_id not in {c.id for c in self._contexts}:
+                raise InspectionError("Unknown context")
+            refs = self._session.roots(context_id)
+            nodes = tuple(self._session.get_node(ref) for ref in refs)
+            self.context_id = context_id
+            return nodes
+
+    def cancel(self):
+        session = self._session
+        if session is not None:
+            session.cancel()
 
     def _inspection_error(self, action, ref, exc):
         if isinstance(exc, EOFError):
@@ -125,13 +164,17 @@ class InspectionController:
         return self._sources.read_at(source_id, offset, length)
 
     def close(self):
-        session, reader = self._session, self._reader
-        self._session = None
-        self._reader = None
-        self._sources = None
-        try:
-            if session is not None:
-                session.close()
-        finally:
-            if reader is not None:
-                reader.close()
+        self.cancel()
+        with self._lock:
+            session, reader = self._session, self._reader
+            self._session = None
+            self._reader = None
+            self._sources = None
+            self._contexts = ()
+            self.context_id = None
+            try:
+                if session is not None:
+                    session.close()
+            finally:
+                if reader is not None:
+                    reader.close()

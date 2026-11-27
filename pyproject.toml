@@ -9,6 +9,9 @@ readme = "README.md"
 requires-python = ">=3.10,<3.16"
 dependencies = ["PySide6-Essentials==6.12.0"]
 
+[project.optional-dependencies]
+btrfs = ["dissect.btrfs==1.10"]
+
 [project.gui-scripts]
 filesystem-inspector = "fs_inspector.__main__:main"
 
@@ -17,3 +20,4 @@ where = ["src"]
 [project.entry-points."fs_inspector.plugins"]
 ext2 = "fs_inspector.plugins.ext2:Ext2Plugin"
 fat32 = "fs_inspector.plugins.fat32:Fat32Plugin"
+btrfs = "fs_inspector.plugins.btrfs:BtrfsPlugin"

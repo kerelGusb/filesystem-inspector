@@ -2,7 +2,6 @@ from uuid import uuid4
 
 from fs_inspector.core.models import Context, Link, NodeRef
 from fs_inspector.core.plugin_api import (
-    API_VERSION,
     FilesystemPlugin,
     FilesystemSession,
     LinkPage,
@@ -48,7 +47,7 @@ class Ext2OpenError(ValueError):
 
 
 class Ext2Plugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("ext2", "ext2", "0.1.0", API_VERSION)
+    descriptor = PluginDescriptor("ext2", "ext2", "0.1.0", 2)
 
     def probe(self, input_set, limits):
         if limits.max_read_bytes < SUPERBLOCK_SIZE:

@@ -1,4 +1,5 @@
 from PySide6.QtCore import Signal
+from math import ceil
 from PySide6.QtGui import QColor, QFontDatabase, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
 
 class HexView(QWidget):
     read_failed = Signal(str)
+    view_page_requested = Signal(int)
     PAGE_SIZE = 256
     BYTES_PER_ROW = 16
 
@@ -28,6 +30,7 @@ class HexView(QWidget):
         self.page_start = 0
         self._ranges = ()
         self._highlight = False
+        self._view = None
 
         self.previous_button = QPushButton("Previous page", self)
         self.next_button = QPushButton("Next page", self)
@@ -46,9 +49,19 @@ class HexView(QWidget):
         layout.addWidget(self.editor)
         self.previous_button.clicked.connect(self.previous_page)
         self.next_button.clicked.connect(self.next_page)
+        self._fit_page()
         self.clear()
 
+    def _fit_page(self):
+        document = self.editor.document()
+        block_height = document.documentLayout().blockBoundingRect(document.firstBlock()).height()
+        row_height = max(self.editor.fontMetrics().height(), ceil(block_height))
+        rows = (self.PAGE_SIZE + self.BYTES_PER_ROW - 1) // self.BYTES_PER_ROW
+        height = rows * row_height + ceil(2 * document.documentMargin()) + 2 * self.editor.frameWidth() + 4
+        self.editor.setMinimumHeight(height)
+
     def clear(self):
+        self._view = None
         self._source_id = None
         self.page_start = 0
         self._ranges = ()
@@ -70,6 +83,7 @@ class HexView(QWidget):
         if not ranges:
             self.clear()
             return True
+        self._view = None
         first = ranges[0]
         self._source_id = first.source_id
         self.page_start = (first.offset // self.PAGE_SIZE) * self.PAGE_SIZE
@@ -77,12 +91,57 @@ class HexView(QWidget):
         self._highlight = highlight
         return self._render_page()
 
+    def show_view(self, view):
+        self._view = view
+        self._ranges = ()
+        self._highlight = False
+        self.page_start = 0
+        self.editor.clear()
+        self.editor.setExtraSelections([])
+        self.previous_button.setEnabled(False)
+        self.next_button.setEnabled(False)
+        self.page_label.setText(f"Loading {view.label}...")
+        self.view_page_requested.emit(0)
+
+    def render_view(self, result):
+        if self._view is None:
+            return
+        count = min(self.PAGE_SIZE, self._view.size - self.page_start)
+        data = [None] * count
+        for span, part in result.segments:
+            for index, value in enumerate(part):
+                at = span.offset + index - self.page_start
+                if 0 <= at < count:
+                    data[at] = value
+        lines = []
+        for start in range(0, count, 16):
+            row = data[start:start + 16]
+            hex_part = " ".join("??" if value is None else f"{value:02X}" for value in row).ljust(47)
+            ascii_part = "".join("?" if value is None else chr(value) if 32 <= value <= 126 else "." for value in row)
+            lines.append(f"{self.page_start + start:016X}  {hex_part}  |{ascii_part}|")
+        self.editor.setPlainText("\n".join(lines))
+        self._fit_page()
+        self.editor.setExtraSelections([])
+        self.page_label.setText(f"{self._view.label}: 0x{self.page_start:X} of 0x{self._view.size:X}")
+        self.previous_button.setEnabled(self.page_start > 0)
+        self.next_button.setEnabled(self.page_start + self.PAGE_SIZE < self._view.size)
+
     def previous_page(self):
+        if self._view is not None:
+            if self.page_start:
+                self.page_start = max(0, self.page_start - self.PAGE_SIZE)
+                self.view_page_requested.emit(self.page_start)
+            return
         if self._source_id is not None and self.page_start > 0:
             self.page_start -= self.PAGE_SIZE
             self._render_page()
 
     def next_page(self):
+        if self._view is not None:
+            if self.page_start + self.PAGE_SIZE < self._view.size:
+                self.page_start += self.PAGE_SIZE
+                self.view_page_requested.emit(self.page_start)
+            return
         if self._source_id is None:
             return
         try:
@@ -135,6 +194,7 @@ class HexView(QWidget):
             text_start += len(line) + 1
 
         self.editor.setPlainText("\n".join(lines))
+        self._fit_page()
         self.page_label.setText(
             f"{self._source_id}: 0x{self.page_start:X}–0x{self.page_start + length:X} "
             f"of 0x{size:X}"

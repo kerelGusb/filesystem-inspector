@@ -1,7 +1,7 @@
 from fs_inspector.core.models import _nonempty
 
 
-API_VERSION = 1
+API_VERSION = 2
 class PluginDescriptor:
     def __init__(self, id, name, plugin_version, api_version, capabilities=frozenset()):
         self.id = id
@@ -36,11 +36,15 @@ class ProbeLimits:
 
 
 class ProbeCandidate:
-    def __init__(self, candidate_id, label, status, diagnostics=()):
+    def __init__(self, candidate_id, label, status, diagnostics=(), source_ids=(), filesystem_id=None, required_sources=(), open_modes=("normal",)):
         self.candidate_id = candidate_id
         self.label = label
         self.status = status
         self.diagnostics = diagnostics
+        self.source_ids = source_ids
+        self.filesystem_id = filesystem_id
+        self.required_sources = required_sources
+        self.open_modes = open_modes
         self._validate()
 
     def _validate(self):
@@ -63,6 +67,18 @@ class LinkPage:
 
 
 class FilesystemSession:
+    capabilities = frozenset()
+    default_context_id = None
+
+    def cancel(self):
+        return None
+
+    def get_byte_view(self, view_id):
+        raise NotImplementedError
+
+    def read_view(self, view_id, offset, length):
+        raise NotImplementedError
+
     def contexts(self):
         raise NotImplementedError
 
