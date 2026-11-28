@@ -4,7 +4,6 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMainWindow,
@@ -72,20 +71,6 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.open_action)
         toolbar = self.addToolBar("Image")
         toolbar.addAction(self.open_action)
-        toolbar.addSeparator()
-        context_controls = QWidget(self)
-        context_layout = QHBoxLayout(context_controls)
-        context_layout.setContentsMargins(0, 0, 0, 0)
-        context_label = QLabel("Subvolume / snapshot:", context_controls)
-        context_layout.addWidget(context_label)
-        self.context_selector = QComboBox(self)
-        self.context_selector.setMinimumWidth(240)
-        self.context_selector.setToolTip("Subvolume / snapshot / filesystem overview")
-        context_label.setBuddy(self.context_selector)
-        context_layout.addWidget(self.context_selector)
-        self.context_action = toolbar.addWidget(context_controls)
-        self.context_action.setVisible(False)
-        self.context_selector.currentIndexChanged.connect(self._context_changed)
         self.navigation = QTreeWidget(self)
         self.navigation.setHeaderLabel("Structures")
         self.navigation.currentItemChanged.connect(self._navigation_changed)
@@ -201,38 +186,16 @@ class MainWindow(QMainWindow):
 
     def _display_opened(self, opened):
         self.setWindowTitle(f"Filesystem Inspector — {opened.path.name}")
-        self.context_selector.blockSignals(True)
-        self.context_selector.clear()
-        for context in opened.contexts:
-            self.context_selector.addItem(context.label, context.id)
-        self.context_selector.setCurrentIndex(self.context_selector.findData(opened.context_id))
-        self.context_selector.blockSignals(False)
-        self.context_action.setVisible(len(opened.contexts) > 1)
-        self._show_roots(opened.root_nodes)
+        labels = {c.id: c.label for c in opened.contexts}
+        self._show_roots(opened.root_nodes, labels)
         self.statusBar().showMessage(f"{opened.plugin_name}: {opened.path}")
 
-    def _show_roots(self, nodes):
+    def _show_roots(self, nodes, labels=None):
         for node in nodes:
-            self._add_node_item(self.navigation.invisibleRootItem(), node.title, node.ref)
+            label = (labels or {}).get(node.ref.context_id, "")
+            title = node.title if not label or label in node.title or node.ref.context_id == "filesystem" else f"{label} — {node.title}"
+            self._add_node_item(self.navigation.invisibleRootItem(), title, node.ref)
         self.navigation.setCurrentItem(self.navigation.topLevelItem(0))
-
-    def _context_changed(self, index, target=None):
-        context_id = self.context_selector.itemData(index)
-        if context_id is None:
-            return
-        self._epoch += 1
-        for future, epoch, callback in self._requests.values():
-            future.cancel()
-        self._requests.clear()
-        self._pending_reveal = None
-        self.navigation.clear()
-        self._clear_details()
-        def display(nodes):
-            self._show_roots(nodes)
-            if target is not None:
-                self._pending_reveal = target
-                self._continue_reveal()
-        self._submit("context", self._controller.set_context, (context_id,), display)
 
     def _submit(self, key, function, args, callback):
         previous = self._requests.pop(key, None)
@@ -281,10 +244,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Open an image to inspect it")
 
     def _clear_views(self):
-        self.context_selector.blockSignals(True)
-        self.context_selector.clear()
-        self.context_selector.blockSignals(False)
-        self.context_action.setVisible(False)
         self.navigation.blockSignals(True)
         self.navigation.clear()
         self.navigation.blockSignals(False)
@@ -399,16 +358,7 @@ class MainWindow(QMainWindow):
             if isinstance(current.data(0, CURSOR_ROLE), str):
                 self.statusBar().showMessage("Expand or activate Load more to fetch the next page")
             return
-        link = current.data(0, LINK_ROLE)
-        if ref.context_id != self._controller.context_id and link is not None and link.path:
-            self._follow_link(link)
-            return
         self._clear_details()
-        index = self.context_selector.findData(ref.context_id)
-        if index >= 0:
-            self.context_selector.blockSignals(True)
-            self.context_selector.setCurrentIndex(index)
-            self.context_selector.blockSignals(False)
         self._submit("node", self._controller.get_node, (ref,), self._show_node)
 
     def _show_node(self, node):
@@ -490,16 +440,6 @@ class MainWindow(QMainWindow):
 
     def _follow_link(self, link):
         if link is None:
-            return
-        if link.target.context_id != self._controller.context_id:
-            index = self.context_selector.findData(link.target.context_id)
-            if index < 0:
-                self.statusBar().showMessage("The target context is unavailable")
-                return
-            self.context_selector.blockSignals(True)
-            self.context_selector.setCurrentIndex(index)
-            self.context_selector.blockSignals(False)
-            self._context_changed(index, target=link)
             return
         iterator = QTreeWidgetItemIterator(self.navigation)
         target = None

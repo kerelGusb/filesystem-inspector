@@ -84,7 +84,7 @@ class InspectionController:
             context_id = session.default_context_id or contexts[0].id
             if context_id not in {c.id for c in contexts}:
                 raise ImageOpenError("Plugin returned an unknown default context")
-            refs = session.roots(context_id)
+            refs = tuple(ref for context in contexts for ref in session.roots(context.id))
             if not refs:
                 raise ImageOpenError("The selected plugin returned no root structures")
             nodes = tuple(session.get_node(ref) for ref in refs)

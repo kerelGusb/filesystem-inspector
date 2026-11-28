@@ -291,7 +291,16 @@ class BtrfsSession(FilesystemSession):
             chunk = self.backend.fs._logical_fh.chunk_at(key.offset)
             title = chunk_label(key.offset, int(chunk.type))
         if data is not None and key.type == 132:
-            title = f"Tree root: {self.tree_title(key.objectid)}"
+            title = f"Root location: {self.tree_title(key.objectid)}"
+        if data is not None and key.type in (144, 156):
+            entry = c_btrfs.btrfs_root_ref(data)
+            name = entry.name.decode("utf-8", "backslashreplace")
+            parent, child = (key.offset, key.objectid) if key.type == 144 else (key.objectid, key.offset)
+            title = f"Subvolume '{name}': root {child} is in parent root {parent}, directory inode {entry.dirid}"
+        if data is not None and key.type == 108:
+            extent = c_btrfs.btrfs_file_extent_item_inline(data)
+            storage = {0: "content stored inside this metadata record", 1: "points to separately stored file data", 2: "preallocated space; file reads as zeros"}.get(extent.type, "unknown storage type")
+            title += f" — {storage}"
         return title
 
     def key_fields(self, key, logical, leaf, tree_id=None):
@@ -362,7 +371,8 @@ class BtrfsSession(FilesystemSession):
             logical, = args
             raw, header = b.block(logical)
             fields = b.fields(header, logical, logical) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
-            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} 0x{logical:X}", kind, fields, b.ranges(logical, len(raw), logical),
+            purpose = f"stores {header.nritems} metadata records" if not header.level else f"routes key ranges to {header.nritems} child blocks"
+            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} block 0x{logical:X} — {purpose}", kind, fields, b.ranges(logical, len(raw), logical),
                              actions=self.block_counterparts(ref, logical))
         if kind == "item":
             loc = self.record_location(ref, *args)

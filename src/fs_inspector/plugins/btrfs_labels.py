@@ -1,13 +1,13 @@
 TREE_NAMES = {
-    1: "Root tree",
-    2: "Extent allocation tree",
-    3: "Chunk tree",
-    4: "Device allocation tree",
-    5: "Top-level file tree",
-    7: "Data checksum tree",
-    8: "Quota tree",
-    9: "UUID tree",
-    10: "Free-space tree",
+    1: "Root tree — locations of subvolumes and metadata trees",
+    2: "Extent tree — allocated blocks and their references",
+    3: "Chunk tree — logical addresses mapped to device locations",
+    4: "Device tree — physical ranges allocated to chunks",
+    5: "Top-level file tree — names, inode metadata and file extents",
+    7: "Checksum tree — checksums of file data",
+    8: "Quota tree — space usage and limits",
+    9: "UUID tree — look up subvolumes by UUID",
+    10: "Free-space tree — ranges available for allocation",
     11: "Block-group tree",
     12: "RAID stripe tree",
     (1 << 64) - 8: "Tree relocation tree",
@@ -40,7 +40,7 @@ def key_label(objectid, type, offset):
     if type == 1:
         return f"Inode metadata: size, permissions and owner (inode {objectid})"
     if type == 12:
-        return f"Name and parent link: inode {objectid}, parent inode {offset}"
+        return f"File name and parent directory: inode {objectid}, parent inode {offset}"
     if type == 13:
         return f"Extended parent reference: inode {objectid}, name hash 0x{offset:X}"
     if type == 24:
@@ -115,4 +115,5 @@ def key_meanings(type):
 def chunk_label(logical, flags):
     uses = [name for bit, name in ((1, "Data"), (2, "System metadata"), (4, "Metadata")) if flags & bit]
     profile = "DUP" if flags & 0x20 else "SINGLE"
-    return f"{' / '.join(uses) or 'Unknown'} chunk at logical 0x{logical:X} ({profile})"
+    placement = "two physical copies on this device" if profile == "DUP" else "one physical copy"
+    return f"{' / '.join(uses) or 'Unknown'} chunk at logical 0x{logical:X} ({profile}: {placement})"
