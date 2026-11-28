@@ -1,4 +1,5 @@
 from uuid import uuid4
+from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
 
 from fs_inspector.core.models import Context, Link, NodeRef
 from fs_inspector.core.plugin_api import (
@@ -47,7 +48,7 @@ class Ext2OpenError(ValueError):
 
 
 class Ext2Plugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("ext2", "ext2", "0.1.0", 2)
+    descriptor = PluginDescriptor("ext2", "ext2", "0.1.0", 2, frozenset(("namespace",)))
 
     def probe(self, input_set, limits):
         if limits.max_read_bytes < SUPERBLOCK_SIZE:
@@ -128,6 +129,7 @@ class Ext2Plugin(FilesystemPlugin):
 
 
 class Ext2Session(FilesystemSession):
+    capabilities = frozenset(("namespace",))
     def __init__(
         self, input_set, source_id, superblock
     ):
@@ -148,6 +150,47 @@ class Ext2Session(FilesystemSession):
         if context_id != CONTEXT_ID:
             raise KeyError(context_id)
         return (self._root_ref,)
+
+    def namespace_roots(self):
+        self._ensure_open()
+        ref = self._inode_ref(ROOT_INODE)
+        path = (self._root_ref, self._group_ref(0), ref)
+        return (NamespaceEntry(ref, "/", "directory", Link("Root directory inode", "metadata", ref, True, path), ref),)
+
+    def list_namespace(self, ref, cursor, limit):
+        number = self._inode_number(ref)
+        if number is None:
+            address = self._directory_entry_address(ref)
+            if address is None:
+                raise KeyError("Not an ext2 directory entry")
+            number = self._directory_reader(address[0]).entry_at(address[1]).inode_number
+        parent = self._inode_ref(number)
+        while True:
+            page = self.list_links(parent, cursor, limit)
+            entries = []
+            for link in page.links:
+                address = self._directory_entry_address(link.target)
+                if address is None:
+                    continue
+                entry = self._directory_reader(address[0]).entry_at(address[1])
+                if not entry.inode_number or entry.name in (b".", b".."):
+                    continue
+                inode, offset = self._read_inode(entry.inode_number)
+                type = inode.file_type()
+                kind = "directory" if type == "directory" else "symlink" if type == "symbolic link" else "file" if type == "regular file" else "special"
+                target = self._inode_ref(entry.inode_number)
+                structure = Link(link.label, "metadata", target, True, (parent, link.target, target))
+                entries.append(NamespaceEntry(link.target, link.label, kind, structure, target if kind == "directory" else None))
+            if entries or page.next_cursor is None:
+                return NamespacePage(entries, page.next_cursor)
+            cursor = page.next_cursor
+
+    def namespace_owners(self, ref):
+        self._ensure_open()
+        if self._inode_number(ref) is not None or self._directory_entry_address(ref) is not None:
+            return (ref,)
+        address = self._file_block_address(ref)
+        return (self._inode_ref(address[0]),) if address is not None else ()
 
     def get_node(self, ref):
         self._ensure_open()

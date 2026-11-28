@@ -70,6 +70,27 @@ class FilesystemSession:
     capabilities = frozenset()
     default_context_id = None
 
+    def structure_roots(self, context_id):
+        return self.roots(context_id)
+
+    def namespace_roots(self):
+        return ()
+
+    def list_namespace(self, ref, cursor, limit):
+        raise NotImplementedError
+
+    def namespace_owners(self, ref):
+        return (ref,)
+
+    def locate_namespace(self, ref):
+        from fs_inspector.core.namespace import NamespaceIndex, NamespaceMatches
+        owners = self.namespace_owners(ref)
+        if not owners:
+            return NamespaceMatches()
+        if not hasattr(self, "_namespace_index"):
+            self._namespace_index = NamespaceIndex(self)
+        return self._namespace_index.find(owners)
+
     def cancel(self):
         return None
 

@@ -8,6 +8,7 @@ from dissect.btrfs.c_btrfs import c_btrfs
 from dissect.btrfs.exceptions import Error as BtrfsError
 
 from fs_inspector.core.models import Context, Field, Link, Node, NodeRef, SourceRange
+from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
 from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
 from fs_inspector.plugins.btrfs_backend import BtrfsBackend, HEADER_SIZE, SUPER_OFFSET, SUPER_SIZE, read_super
 from fs_inspector.plugins.btrfs_views import BtrfsFileView
@@ -15,7 +16,7 @@ from fs_inspector.plugins.btrfs_labels import ITEM_TYPES, TREE_NAMES, chunk_labe
 
 
 class BtrfsPlugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("btrfs", "btrfs", "0.1.0", 2, frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts")))
+    descriptor = PluginDescriptor("btrfs", "btrfs", "0.1.0", 2, frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts", "namespace")))
 
     def probe(self, input_set, limits):
         source_id = input_set.source_ids[0]
@@ -50,7 +51,7 @@ class BtrfsPlugin(FilesystemPlugin):
 
 
 class BtrfsSession(FilesystemSession):
-    capabilities = frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts"))
+    capabilities = frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts", "namespace"))
 
     def __init__(self, sources, source_id, metadata_only=False):
         self.backend = BtrfsBackend(sources, source_id, metadata_only)
@@ -117,6 +118,88 @@ class BtrfsSession(FilesystemSession):
         root = int(context_id.split(":")[1])
         return (self.ref(context_id, f"inode:{root}:{self.root_items[root].root_dirid}"),
                 self.ref(context_id, f"tree:{root}"))
+
+    def structure_roots(self, context_id):
+        return tuple(ref for ref in self.roots(context_id) if not ref.key.startswith("inode:"))
+
+    def namespace_inode(self, root, number, name, entry_ref=None):
+        ref = self.ref(f"root:{root}", f"inode:{root}:{number}")
+        location, inode = self.inode(root, number)
+        path = self.record_path(root, location) + [ref]
+        kind = "directory" if stat.S_ISDIR(inode.mode) else "symlink" if stat.S_ISLNK(inode.mode) else "file" if stat.S_ISREG(inode.mode) else "special"
+        return NamespaceEntry(entry_ref or ref, name, kind, Link(name, "metadata", ref, True, path), ref if kind == "directory" else None)
+
+    def namespace_roots(self):
+        self.begin()
+        names = {context.id: context.label for context in self._contexts}
+        return tuple(self.namespace_inode(root, item.root_dirid, "/" if root == 5 else names[f"root:{root}"])
+                     for root, item in self.root_items.items())
+
+    def namespace_directory(self, ref):
+        kind, args = self.address(ref)
+        if kind == "inode":
+            return args
+        if kind != "dirent":
+            raise KeyError("Not a namespace directory")
+        root, directory, index, record = args
+        loc = self.backend.find(root, directory, 96, index)
+        entry = list(self.backend.directory_records(loc.data))[record][1]
+        if entry.location.type == 132:
+            root = entry.location.objectid
+            return root, self.root_items[root].root_dirid
+        return root, entry.location.objectid
+
+    def list_namespace(self, ref, cursor, limit):
+        self.begin()
+        root, number = self.namespace_directory(ref)
+        if not stat.S_ISDIR(self.inode(root, number)[1].mode):
+            raise ValueError("Not a btrfs directory")
+        inode_ref = self.ref(f"root:{root}", f"inode:{root}:{number}")
+        page = self.list_links(inode_ref, cursor, limit)
+        entries = []
+        for link in page.links:
+            _, args = self.address(link.target)
+            parent_root, directory, index, record = args
+            loc = self.backend.find(parent_root, directory, 96, index)
+            entry = list(self.backend.directory_records(loc.data))[record][1]
+            if entry.location.type == 132:
+                target_root = entry.location.objectid
+                if target_root not in self.root_items:
+                    continue
+                path = self.record_path(parent_root, loc) + [link.target]
+                directory_ref = self.ref(f"root:{target_root}", f"inode:{target_root}:{self.root_items[target_root].root_dirid}")
+                entries.append(NamespaceEntry(link.target, link.label, "directory", Link(link.label, "metadata", link.target, True, path), directory_ref))
+            elif entry.location.type == 1:
+                entries.append(self.namespace_inode(parent_root, entry.location.objectid, link.label, link.target))
+        return NamespacePage(entries, page.next_cursor)
+
+    def namespace_owners(self, ref):
+        self.begin()
+        kind, args = self.address(ref)
+        if kind == "dirent":
+            return (ref,)
+        if kind in ("inode", "extent", "data"):
+            root, number = args[:2]
+            return (self.ref(f"root:{root}", f"inode:{root}:{number}"),)
+        if kind == "item":
+            loc = self.record_location(ref, *args)
+            if loc.tree_id in self.root_items and loc.item.key.type == 96:
+                return tuple(self.ref(ref.context_id, f"dirent:{loc.tree_id}:{loc.item.key.objectid}:{loc.item.key.offset}:{index}")
+                             for index, record in enumerate(self.backend.directory_records(loc.data)))
+            if loc.tree_id in self.root_items and loc.item.key.type in (1, 12, 13, 24, 84, 96, 108):
+                return (self.ref(f"root:{loc.tree_id}", f"inode:{loc.tree_id}:{loc.item.key.objectid}"),)
+        if kind in ("tree", "block") and ref.context_id.startswith("root:"):
+            root = int(ref.context_id.split(":")[1])
+            logical = self.backend.tree(args[0]).root_offset if kind == "tree" else args[0]
+            raw, header = self.backend.block(logical)
+            if not header.level:
+                numbers = []
+                for index in range(header.nritems):
+                    loc = self.backend.item_at(logical, index, root)
+                    if loc.item.key.type in (1, 12, 13, 24, 84, 96, 108) and loc.item.key.objectid >= 256 and loc.item.key.objectid not in numbers:
+                        numbers.append(loc.item.key.objectid)
+                return tuple(self.ref(ref.context_id, f"inode:{root}:{number}") for number in numbers[:64])
+        return ()
 
     def node(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), identity=None, actions=()):
         if identity is not None:

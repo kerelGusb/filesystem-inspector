@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from uuid import uuid4
+from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
 
 from fs_inspector.core.models import Context, Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
@@ -10,7 +11,7 @@ from fs_inspector.plugins.fat32_table import Fat32TableReader, entry_kind
 
 
 class Fat32Plugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("fat32", "FAT32", "0.1.0", 2)
+    descriptor = PluginDescriptor("fat32", "FAT32", "0.1.0", 2, frozenset(("namespace",)))
 
     def probe(self, input_set, limits):
         source_id = input_set.source_ids[0]
@@ -36,6 +37,7 @@ class Fat32Plugin(FilesystemPlugin):
 
 
 class Fat32Session(FilesystemSession):
+    capabilities = frozenset(("namespace",))
     def __init__(self, sources, source_id, layout):
         self.sources = sources
         self.source_id = source_id
@@ -56,6 +58,45 @@ class Fat32Session(FilesystemSession):
         if context_id != "current":
             raise KeyError(context_id)
         return (self.ref("boot"),)
+
+    def namespace_roots(self):
+        ref = self.ref(f"directory:{self.boot.root_cluster}")
+        return (NamespaceEntry(ref, "/", "directory", Link("Root directory", "metadata", ref, True, (self.ref("boot"), ref)), ref),)
+
+    def list_namespace(self, ref, cursor, limit):
+        kind, args = self.address(ref)
+        if kind == "directory":
+            cluster = args[0]
+        elif kind == "dirent":
+            entry = self.entry(*args)
+            if not entry.is_directory:
+                raise ValueError("Not a FAT32 directory")
+            cluster = entry.first_cluster
+        else:
+            raise KeyError("Not a FAT32 directory reference")
+        directory = self.ref(f"directory:{cluster}")
+        while True:
+            page = self.list_links(directory, cursor, limit)
+            entries = []
+            for link in page.links:
+                entry = self.entry(*self.address(link.target)[1])
+                if entry.end or entry.deleted or entry.long_record or entry.volume_label or entry.short_name in (".", ".."):
+                    continue
+                path = (directory, link.target) if ref == directory else (ref, directory, link.target)
+                structure = Link(entry.name, "metadata", link.target, entry.expandable(), path)
+                entries.append(NamespaceEntry(link.target, entry.name, "directory" if entry.is_directory else "file", structure,
+                                              self.ref(f"directory:{entry.first_cluster}") if entry.is_directory else None))
+            if entries or page.next_cursor is None:
+                return NamespacePage(entries, page.next_cursor)
+            cursor = page.next_cursor
+
+    def namespace_owners(self, ref):
+        kind, args = self.address(ref)
+        if kind in ("dirent", "directory"):
+            return (ref,)
+        if kind == "filecluster":
+            return (self.ref(f"dirent:{args[0]}:{args[1]}"),)
+        return ()
 
     def ref(self, key):
         return NodeRef(self.session_id, "current", key)

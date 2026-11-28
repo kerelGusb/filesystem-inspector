@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSplitter,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -20,7 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from fs_inspector.app.inspection import ImageOpenError, InspectionController, InspectionError
-from fs_inspector.core.models import NodeRef
+from fs_inspector.core.models import Link, NodeRef
+from fs_inspector.core.namespace import NamespaceEntry, ref_key
 from fs_inspector.ui.hex_view import HexView
 
 
@@ -29,6 +31,7 @@ CURSOR_ROLE = Qt.ItemDataRole.UserRole.value + 1
 LOADED_ROLE = Qt.ItemDataRole.UserRole.value + 2
 CYCLE_ROLE = Qt.ItemDataRole.UserRole.value + 3
 LINK_ROLE = Qt.ItemDataRole.UserRole.value + 4
+ENTRY_ROLE = Qt.ItemDataRole.UserRole.value + 5
 LINK_PAGE_SIZE = 64
 
 
@@ -58,11 +61,16 @@ class MainWindow(QMainWindow):
         self._shown_node = None
         self._tree_menu = None
         self._pending_reveal = None
+        self._pending_files_reveal = None
+        self._related_file_refs = set()
+        self._syncing_files = False
+        self._expand_structure_target = False
+        self._namespace_available = False
         self._open_poll = QTimer(self)
         self._open_poll.setInterval(20)
         self._open_poll.timeout.connect(self._finish_pending_open)
         self.setWindowTitle("Filesystem Inspector")
-        self.resize(1280, 720)
+        self.resize(1440, 900)
 
         self.open_action = QAction("Open image…", self)
         self.open_action.setShortcut("Ctrl+O")
@@ -72,12 +80,17 @@ class MainWindow(QMainWindow):
         toolbar = self.addToolBar("Image")
         toolbar.addAction(self.open_action)
         self.navigation = QTreeWidget(self)
-        self.navigation.setHeaderLabel("Structures")
+        self.navigation.setHeaderLabel("Filesystem structures — on-disk records")
         self.navigation.currentItemChanged.connect(self._navigation_changed)
         self.navigation.itemExpanded.connect(self._item_expanded)
         self.navigation.itemActivated.connect(self._item_activated)
         self.navigation.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.navigation.customContextMenuRequested.connect(self._show_tree_menu)
+        self.file_tree = QTreeWidget(self)
+        self.file_tree.setHeaderLabel("Files and folders — namespace")
+        self.file_tree.currentItemChanged.connect(self._file_selected)
+        self.file_tree.itemExpanded.connect(self._file_expanded)
+        self.file_tree.itemActivated.connect(self._file_activated)
 
         self.field_table = QTableWidget(0, 4, self)
         self.field_table.setHorizontalHeaderLabels(("Field", "Value", "Offset", "Bytes"))
@@ -98,6 +111,9 @@ class MainWindow(QMainWindow):
         details = QWidget(self)
         details_layout = QVBoxLayout(details)
         details_layout.setContentsMargins(0, 0, 0, 0)
+        self.relationship_label = QLabel("Select a file or structure to see its relationship to the other view", self)
+        self.relationship_label.setWordWrap(True)
+        details_layout.addWidget(self.relationship_label)
         details_layout.addWidget(self.diagnostic_label)
         details_layout.addWidget(self.field_table, 1)
 
@@ -120,13 +136,17 @@ class MainWindow(QMainWindow):
         self.hex_view.read_failed.connect(self._show_error)
         self.hex_view.view_page_requested.connect(self._load_view_page)
         structure_panes = QSplitter(Qt.Orientation.Horizontal, self)
-        structure_panes.addWidget(self.navigation)
+        left_panes = QSplitter(Qt.Orientation.Vertical, self)
+        left_panes.addWidget(self.file_tree)
+        left_panes.addWidget(self.navigation)
+        left_panes.setSizes((250, 290))
+        structure_panes.addWidget(left_panes)
         structure_panes.addWidget(details)
-        structure_panes.setSizes((320, 960))
+        structure_panes.setSizes((530, 910))
         panes = QSplitter(Qt.Orientation.Vertical, self)
         panes.addWidget(structure_panes)
         panes.addWidget(self.hex_view)
-        panes.setSizes((340, 360))
+        panes.setSizes((540, 360))
         self.setCentralWidget(panes)
         self.statusBar().showMessage("Open an image to inspect it")
 
@@ -186,7 +206,12 @@ class MainWindow(QMainWindow):
 
     def _display_opened(self, opened):
         self.setWindowTitle(f"Filesystem Inspector — {opened.path.name}")
+        self._namespace_available = bool(opened.namespace_roots)
         labels = {c.id: c.label for c in opened.contexts}
+        for entry in opened.namespace_roots:
+            self._add_file_item(self.file_tree.invisibleRootItem(), entry)
+        if not opened.namespace_roots:
+            QTreeWidgetItem(self.file_tree, ("File view is unavailable for this plugin",)).setDisabled(True)
         self._show_roots(opened.root_nodes, labels)
         self.statusBar().showMessage(f"{opened.plugin_name}: {opened.path}")
 
@@ -219,6 +244,7 @@ class MainWindow(QMainWindow):
                 result = future.result()
             except Exception as exc:
                 self._pending_reveal = None
+                self._pending_files_reveal = None
                 self.statusBar().showMessage(str(exc))
                 self.diagnostic_label.setText(str(exc))
                 self.diagnostic_label.show()
@@ -229,7 +255,11 @@ class MainWindow(QMainWindow):
 
     def close_image(self):
         self._epoch += 1
+        self._expand_structure_target = False
+        self._namespace_available = False
         self._pending_reveal = None
+        self._pending_files_reveal = None
+        self._related_file_refs.clear()
         self._cancel_pending_open()
         for future, epoch, callback in self._requests.values():
             future.cancel()
@@ -244,6 +274,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Open an image to inspect it")
 
     def _clear_views(self):
+        self.file_tree.blockSignals(True)
+        self.file_tree.clear()
+        self.file_tree.blockSignals(False)
+        self.relationship_label.setText("Select a file or structure to see its relationship to the other view")
         self.navigation.blockSignals(True)
         self.navigation.clear()
         self.navigation.blockSignals(False)
@@ -252,7 +286,7 @@ class MainWindow(QMainWindow):
     def _clear_details(self):
         self._close_tree_menu()
         self._shown_node = None
-        for key in ("node", "view", "view_page"):
+        for key in ("node", "view", "view_page", "related"):
             request = self._requests.pop(key, None)
             if request:
                 request[0].cancel()
@@ -302,6 +336,11 @@ class MainWindow(QMainWindow):
         return item
 
     def _item_expanded(self, item):
+        if self._pending_reveal is None and isinstance(item.data(0, REF_ROLE), NodeRef):
+            if self.navigation.currentItem() is item and self._namespace_available:
+                self._load_related_files(item.data(0, REF_ROLE))
+            else:
+                self.navigation.setCurrentItem(item)
         cursor = item.data(0, CURSOR_ROLE)
         if isinstance(cursor, str):
             parent = item.parent()
@@ -334,8 +373,11 @@ class MainWindow(QMainWindow):
                 self._show_error("Plugin returned a non-advancing link page")
                 return
             if marker is None:
-                parent.takeChildren()
+                self.navigation.blockSignals(True)
                 parent.setData(0, LOADED_ROLE, True)
+                while parent.childCount():
+                    parent.takeChild(0)
+                self.navigation.blockSignals(False)
             else:
                 parent.removeChild(marker)
             for link in page.links:
@@ -352,6 +394,7 @@ class MainWindow(QMainWindow):
         if current is None:
             return
         self._pending_reveal = None
+        self._pending_files_reveal = None
         ref = current.data(0, Qt.ItemDataRole.UserRole)
         if not isinstance(ref, NodeRef):
             self._clear_details()
@@ -394,6 +437,8 @@ class MainWindow(QMainWindow):
         self.diagnostic_label.setVisible(bool(node.diagnostics))
         self.statusBar().showMessage("; ".join(node.diagnostics) if node.diagnostics else node.title)
         self._show_ranges(node.ranges)
+        if self._namespace_available:
+            self._load_related_files(node.ref)
 
     def _show_tree_menu(self, position):
         self._close_tree_menu()
@@ -457,8 +502,14 @@ class MainWindow(QMainWindow):
         while parent is not None:
             parent.setExpanded(True)
             parent = parent.parent()
-        self.navigation.setCurrentItem(target)
+        if self.navigation.currentItem() is target:
+            self._navigation_changed(target)
+        else:
+            self.navigation.setCurrentItem(target)
         self.navigation.scrollToItem(target)
+        if self._expand_structure_target:
+            self._expand_structure_target = False
+            target.setExpanded(True)
 
     def _continue_reveal(self):
         link = self._pending_reveal
@@ -493,6 +544,177 @@ class MainWindow(QMainWindow):
             ancestor = ancestor.parent()
         self.navigation.setCurrentItem(parent)
         self.navigation.scrollToItem(parent)
+        if self._expand_structure_target:
+            self._expand_structure_target = False
+            parent.setExpanded(True)
+
+    def _add_file_item(self, parent, entry):
+        ancestor = parent.data(0, ENTRY_ROLE)
+        if ancestor is not None and entry.structure.path and ancestor.structure.path and entry.structure.path[0] == ancestor.structure.target:
+            path = ancestor.structure.path + entry.structure.path[1:]
+            structure = Link(entry.structure.label, entry.structure.relation, entry.structure.target, entry.structure.target_has_links, path)
+            entry = NamespaceEntry(entry.ref, entry.name, entry.kind, structure, entry.directory_ref)
+        item = QTreeWidgetItem(parent, (entry.name,))
+        item.setData(0, REF_ROLE, entry.ref)
+        item.setData(0, ENTRY_ROLE, entry)
+        item.setToolTip(0, f"{entry.kind}; select to reveal its metadata in the structure tree")
+        icon = QStyle.StandardPixmap.SP_DirIcon if entry.kind == "directory" else QStyle.StandardPixmap.SP_FileIcon
+        item.setIcon(0, self.style().standardIcon(icon))
+        if entry.kind == "directory":
+            ancestor_item = parent
+            while ancestor_item is not None:
+                previous = ancestor_item.data(0, ENTRY_ROLE)
+                if previous is not None and previous.directory_ref == entry.directory_ref:
+                    item.setData(0, CYCLE_ROLE, True)
+                    return item
+                ancestor_item = ancestor_item.parent()
+            QTreeWidgetItem(item, ("Expand to list directory",)).setDisabled(True)
+        else:
+            item.setData(0, LOADED_ROLE, True)
+        return item
+
+    def _file_selected(self, item):
+        if item is None or self._syncing_files:
+            return
+        entry = item.data(0, ENTRY_ROLE)
+        if entry is not None:
+            self._pending_files_reveal = None
+            if self._shown_node is None or self._shown_node.ref != entry.structure.target:
+                self._clear_details()
+            self._follow_link(entry.structure)
+
+    def _file_expanded(self, item):
+        cursor = item.data(0, CURSOR_ROLE)
+        if isinstance(cursor, str):
+            self._load_namespace(item.parent(), cursor, item)
+            return
+        if item.data(0, ENTRY_ROLE) is not None and not item.data(0, LOADED_ROLE) and not item.data(0, CYCLE_ROLE):
+            self._load_namespace(item, None)
+        if not self._syncing_files and item.data(0, ENTRY_ROLE) is not None:
+            self._expand_structure_target = True
+            self._file_selected(item)
+
+    def _file_activated(self, item):
+        if isinstance(item.data(0, CURSOR_ROLE), str):
+            self._file_expanded(item)
+
+    def _load_namespace(self, parent, cursor, marker=None):
+        entry = parent.data(0, ENTRY_ROLE)
+        if entry is None:
+            return
+        key = ("namespace", id(parent), cursor)
+        if key in self._requests:
+            return
+        def display(page):
+            if page.next_cursor is not None and page.next_cursor == cursor:
+                self.relationship_label.setText("Cannot continue: the plugin returned the same directory cursor")
+                return
+            if marker is None:
+                self.file_tree.blockSignals(True)
+                parent.setData(0, LOADED_ROLE, True)
+                while parent.childCount():
+                    parent.takeChild(0)
+                self.file_tree.blockSignals(False)
+            else:
+                parent.removeChild(marker)
+            for child in page.entries:
+                self._add_file_item(parent, child)
+            if page.next_cursor is not None:
+                more = QTreeWidgetItem(parent, ("Load more files…",))
+                more.setData(0, CURSOR_ROLE, page.next_cursor)
+                QTreeWidgetItem(more, ("Next page",)).setDisabled(True)
+            self._mark_related_files()
+            self._continue_files_reveal()
+        self._submit(key, self._controller.list_namespace, (entry.ref, cursor, LINK_PAGE_SIZE), display)
+
+    def _load_related_files(self, ref):
+        def display(result):
+            if self._shown_node is None or self._shown_node.ref != ref:
+                return
+            self._related_file_refs = {ref_key(link.target) for link in result.links}
+            self._mark_related_files()
+            count = len(result.links)
+            message = f"Related files or folders: {count}. Matching entries are marked in blue." if count else "No file or folder link is available for this structure."
+            if not result.complete:
+                message += "; indexing directories…"
+            if result.diagnostics:
+                message += ". " + "; ".join(result.diagnostics)
+            self.relationship_label.setText(message)
+            current = self.file_tree.currentItem()
+            current_ref = current.data(0, REF_ROLE) if current is not None else None
+            already_visible = isinstance(current_ref, NodeRef) and ref_key(current_ref) in self._related_file_refs
+            if already_visible:
+                entry = current.data(0, ENTRY_ROLE)
+                structure = self.navigation.currentItem()
+                if entry is not None and entry.kind == "directory" and structure is not None and structure.isExpanded():
+                    self._syncing_files = True
+                    try:
+                        current.setExpanded(True)
+                    finally:
+                        self._syncing_files = False
+            if result.links and not already_visible:
+                common = list(result.links[0].path)
+                for link in result.links[1:]:
+                    common = common[:next((i for i, pair in enumerate(zip(common, link.path)) if pair[0] != pair[1]), min(len(common), len(link.path)))]
+                if count == 1 and not result.complete:
+                    common = common[:-1]
+                if common:
+                    target = Link("Related namespace entries", "namespace", common[-1], True, common)
+                    self._pending_files_reveal = (target, count == 1 and result.complete)
+                    self._continue_files_reveal()
+            if not result.complete:
+                self._submit("related", self._controller.locate_namespace, (ref,), display)
+        self._submit("related", self._controller.locate_namespace, (ref,), display)
+
+    def _mark_related_files(self):
+        current = self.file_tree.currentItem()
+        if current is not None:
+            ref = current.data(0, REF_ROLE)
+            if isinstance(ref, NodeRef) and ref_key(ref) not in self._related_file_refs:
+                self.file_tree.setCurrentItem(None)
+        iterator = QTreeWidgetItemIterator(self.file_tree)
+        while iterator.value() is not None:
+            item = iterator.value()
+            ref = item.data(0, REF_ROLE)
+            matched = isinstance(ref, NodeRef) and ref_key(ref) in self._related_file_refs
+            item.setBackground(0, QBrush(QColor("#D6EAF8")) if matched else QBrush())
+            iterator += 1
+
+    def _continue_files_reveal(self):
+        if self._pending_files_reveal is None:
+            return
+        link, select = self._pending_files_reveal
+        root = self.file_tree.invisibleRootItem()
+        parent = root
+        for ref in link.path:
+            item = next((parent.child(i) for i in range(parent.childCount()) if parent.child(i).data(0, REF_ROLE) == ref), None)
+            if item is None:
+                if parent is not root:
+                    if not parent.data(0, LOADED_ROLE):
+                        self._load_namespace(parent, None)
+                        return
+                    marker = next((parent.child(i) for i in range(parent.childCount()) if isinstance(parent.child(i).data(0, CURSOR_ROLE), str)), None)
+                    if marker is not None:
+                        self._load_namespace(parent, marker.data(0, CURSOR_ROLE), marker)
+                        return
+                self._pending_files_reveal = None
+                return
+            parent = item
+        self._pending_files_reveal = None
+        self._syncing_files = True
+        try:
+            entry = parent.data(0, ENTRY_ROLE)
+            current = self.navigation.currentItem()
+            expand_directory = entry is not None and entry.kind == "directory" and current is not None and current.isExpanded()
+            ancestor = parent if not select or expand_directory else parent.parent()
+            while ancestor is not None and ancestor is not root:
+                ancestor.setExpanded(True)
+                ancestor = ancestor.parent()
+            if select:
+                self.file_tree.setCurrentItem(parent)
+            self.file_tree.scrollToItem(parent)
+        finally:
+            self._syncing_files = False
 
     def _show_ranges(self, ranges):
         self._active_view = None

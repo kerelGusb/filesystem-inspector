@@ -16,13 +16,14 @@ class InspectionError(ValueError):
 
 
 class OpenedImage:
-    def __init__(self, path, plugin_name, source_id, root_nodes, contexts=(), context_id=None):
+    def __init__(self, path, plugin_name, source_id, root_nodes, contexts=(), context_id=None, namespace_roots=()):
         self.path = path
         self.plugin_name = plugin_name
         self.source_id = source_id
         self.root_nodes = root_nodes
         self.contexts = contexts
         self.context_id = context_id
+        self.namespace_roots = namespace_roots
 
 
 class InspectionController:
@@ -84,16 +85,18 @@ class InspectionController:
             context_id = session.default_context_id or contexts[0].id
             if context_id not in {c.id for c in contexts}:
                 raise ImageOpenError("Plugin returned an unknown default context")
-            refs = tuple(ref for context in contexts for ref in session.roots(context.id))
+            structure_roots = getattr(session, "structure_roots", session.roots)
+            refs = tuple(ref for context in contexts for ref in structure_roots(context.id))
             if not refs:
                 raise ImageOpenError("The selected plugin returned no root structures")
             nodes = tuple(session.get_node(ref) for ref in refs)
+            namespace = getattr(session, "namespace_roots", lambda: ())()
             self._reader = reader
             self._sources = sources
             self._session = session
             self._contexts = contexts
             self.context_id = context_id
-            return OpenedImage(image_path, plugin.descriptor.name, sources.source_ids[0], nodes, contexts, context_id)
+            return OpenedImage(image_path, plugin.descriptor.name, sources.source_ids[0], nodes, contexts, context_id, namespace)
         except Exception as exc:
             try:
                 if session is not None:
@@ -109,6 +112,12 @@ class InspectionController:
 
     def list_links(self, ref, cursor, limit):
         return self._request("list_links", ref, cursor, limit)
+
+    def list_namespace(self, ref, cursor, limit):
+        return self._request("list_namespace", ref, cursor, limit)
+
+    def locate_namespace(self, ref):
+        return self._request("locate_namespace", ref)
 
     def get_byte_view(self, view_id):
         return self._request("get_byte_view", view_id)
