@@ -17,3 +17,4 @@ where = ["src"]
 [project.entry-points."fs_inspector.plugins"]
 ext2 = "fs_inspector.plugins.ext2:Ext2Plugin"
 fat32 = "fs_inspector.plugins.fat32:Fat32Plugin"
+zfs = "fs_inspector.plugins.zfs:ZfsPlugin"
