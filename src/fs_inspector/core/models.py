@@ -108,7 +108,7 @@ class Link:
         if self.target_has_links is not None and not isinstance(self.target_has_links, bool):
             raise ValueError("target_has_links must be a boolean or None")
         if self.path and (self.path[-1] != self.target or any(
-            not isinstance(ref, NodeRef) or ref.session_id != self.target.session_id or ref.context_id != self.target.context_id
+            not isinstance(ref, NodeRef) or ref.session_id != self.target.session_id
             for ref in self.path
         )):
-            raise ValueError("Navigation path must lead to the target in the same session and context")
+            raise ValueError("Navigation path must lead to the target in the same session")

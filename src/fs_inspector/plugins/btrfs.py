@@ -62,6 +62,7 @@ class BtrfsSession(FilesystemSession):
             self.capabilities = frozenset(("contexts", "metadata_validation"))
         self.file_views = OrderedDict()
         self.root_items = {}
+        self._tree_paths = {}
         self._contexts = [Context("filesystem", "Filesystem overview", "filesystem")]
         try:
             if not metadata_only:
@@ -120,7 +121,8 @@ class BtrfsSession(FilesystemSession):
                 self.ref(context_id, f"tree:{root}"))
 
     def structure_roots(self, context_id):
-        return tuple(ref for ref in self.roots(context_id) if not ref.key.startswith("inode:"))
+        self.check_context(context_id)
+        return self.roots(context_id) if context_id == "filesystem" else ()
 
     def namespace_inode(self, root, number, name, entry_ref=None):
         ref = self.ref(f"root:{root}", f"inode:{root}:{number}")
@@ -131,9 +133,9 @@ class BtrfsSession(FilesystemSession):
 
     def namespace_roots(self):
         self.begin()
-        names = {context.id: context.label for context in self._contexts}
-        return tuple(self.namespace_inode(root, item.root_dirid, "/" if root == 5 else names[f"root:{root}"])
-                     for root, item in self.root_items.items())
+        if 5 not in self.root_items:
+            return ()
+        return (self.namespace_inode(5, self.root_items[5].root_dirid, "/"),)
 
     def namespace_directory(self, ref):
         kind, args = self.address(ref)
@@ -234,9 +236,26 @@ class BtrfsSession(FilesystemSession):
         root = int(ref.context_id.split(":")[1]) if ref.context_id.startswith("root:") else None
         return self.backend.item_at(logical, index, root)
 
+    def tree_path(self, root):
+        if root not in self._tree_paths:
+            if root in (1, 3):
+                path = [self.ref("filesystem", f"super:{SUPER_OFFSET}"), self.ref("filesystem", f"tree:{root}")]
+            else:
+                address = self.backend.tree(root).root_offset
+                for location in self.backend.items(1, root, 132):
+                    if c_btrfs.btrfs_root_item(location.data).bytenr == address:
+                        break
+                else:
+                    raise KeyError("Tree root is not recorded in the root tree")
+                path = self.record_path(1, location)
+                context = f"root:{root}" if root in self.root_items else "filesystem"
+                path.append(self.ref(context, f"tree:{root}"))
+            self._tree_paths[root] = tuple(path)
+        return list(self._tree_paths[root])
+
     def record_path(self, root, location, block=None):
-        context = f"root:{root}"
-        path = [self.ref(context, f"tree:{root}")]
+        context = f"root:{root}" if root in self.root_items else "filesystem"
+        path = self.tree_path(root)
         if location.path and block == location.path[0][0]:
             return path
         for (logical, index), (child, child_index) in zip(location.path, location.path[1:]):
@@ -286,7 +305,7 @@ class BtrfsSession(FilesystemSession):
             if header.level != item.level or header.generation != item.generation:
                 continue
             target = self.ref(f"root:{other}", f"tree:{other}")
-            links.append(Link(f"{self.tree_title(other)}: root block 0x{item.bytenr:X}", "snapshot_counterpart", target, True, (target,)))
+            links.append(Link(f"{self.tree_title(other)}: root block 0x{item.bytenr:X}", "snapshot_counterpart", target, True, self.tree_path(other)))
         return tuple(links)
 
     def counterparts(self, ref, root, number, type, offset=0, record=None):
@@ -593,7 +612,9 @@ class BtrfsSession(FilesystemSession):
                 if target_root not in self.root_items:
                     return []
                 target = self.ref(f"root:{target_root}", f"inode:{target_root}:{self.root_items[target_root].root_dirid}")
-                return [Link("Subvolume root", "references", target, True, (target,))]
+                location = b.find(target_root, self.root_items[target_root].root_dirid, 1)
+                path = self.record_path(target_root, location) + [target]
+                return [Link("Subvolume root", "references", target, True, path)]
             if entry.location.type == 1:
                 return [self.link(ref, f"inode:{root}:{entry.location.objectid}", f"Inode {entry.location.objectid}")]
         if kind == "item":
@@ -626,7 +647,7 @@ class BtrfsSession(FilesystemSession):
                 if active != item.bytenr:
                     return [self.link(ref, f"block:{item.bytenr}", f"Stored root block 0x{item.bytenr:X}")]
                 target = self.ref(context, f"tree:{objectid}")
-                return [Link(self.tree_title(objectid), "references", target, True, (target,))]
+                return [Link(self.tree_title(objectid), "references", target, True, self.tree_path(objectid))]
         if kind == "extent":
             root, number, offset = args
             return [self.link(ref, f"data:{root}:{number}:{offset}", "Stored data", expandable=False)]
