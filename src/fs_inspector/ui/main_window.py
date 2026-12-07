@@ -33,6 +33,7 @@ CYCLE_ROLE = Qt.ItemDataRole.UserRole.value + 3
 LINK_ROLE = Qt.ItemDataRole.UserRole.value + 4
 ENTRY_ROLE = Qt.ItemDataRole.UserRole.value + 5
 LINK_PAGE_SIZE = 64
+PAGINATION_HINT = "The related file is on a later page. Choose Show more to reveal it."
 
 
 class _PendingOpen:
@@ -84,6 +85,7 @@ class MainWindow(QMainWindow):
         self.navigation.currentItemChanged.connect(self._navigation_changed)
         self.navigation.itemExpanded.connect(self._item_expanded)
         self.navigation.itemActivated.connect(self._item_activated)
+        self.navigation.itemClicked.connect(self._item_activated)
         self.navigation.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.navigation.customContextMenuRequested.connect(self._show_tree_menu)
         self.file_tree = QTreeWidget(self)
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
         self.file_tree.currentItemChanged.connect(self._file_selected)
         self.file_tree.itemExpanded.connect(self._file_expanded)
         self.file_tree.itemActivated.connect(self._file_activated)
+        self.file_tree.itemClicked.connect(self._file_activated)
 
         self.field_table = QTableWidget(0, 4, self)
         self.field_table.setHorizontalHeaderLabels(("Field", "Value", "Offset", "Bytes"))
@@ -312,7 +315,7 @@ class MainWindow(QMainWindow):
 
     def _add_node_item(
         self, parent, label, ref,
-        *, target_has_links = None,
+        *, target_has_links = None, before=None,
     ):
         ancestor = parent
         repeats_ancestor = False
@@ -321,7 +324,8 @@ class MainWindow(QMainWindow):
                 repeats_ancestor = True
                 break
             ancestor = ancestor.parent()
-        item = QTreeWidgetItem(parent, (f"{label} [already in path]" if repeats_ancestor else label,))
+        item = QTreeWidgetItem((f"{label} [already in path]" if repeats_ancestor else label,))
+        parent.insertChild(parent.indexOfChild(before) if before is not None else parent.childCount(), item)
         item.setToolTip(0, label)
         item.setData(0, REF_ROLE, ref)
         if repeats_ancestor:
@@ -334,7 +338,7 @@ class MainWindow(QMainWindow):
         elif target_has_links is False:
             item.setData(0, LOADED_ROLE, True)
         else:
-            QTreeWidgetItem(item, ("Expand to load links",)).setDisabled(True)
+            item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
         return item
 
     def _item_expanded(self, item):
@@ -355,7 +359,7 @@ class MainWindow(QMainWindow):
         ):
             self._load_links(item, None)
 
-    def _item_activated(self, item):
+    def _item_activated(self, item, column=0):
         if isinstance(item.data(0, CURSOR_ROLE), str):
             self._item_expanded(item)
 
@@ -374,34 +378,39 @@ class MainWindow(QMainWindow):
             ):
                 self._show_error("Plugin returned a non-advancing link page")
                 return
-            if marker is None:
-                self.navigation.blockSignals(True)
-                parent.setData(0, LOADED_ROLE, True)
-                while parent.childCount():
-                    parent.takeChild(0)
-                self.navigation.blockSignals(False)
-            else:
-                parent.removeChild(marker)
-            for link in page.links:
-                item = self._add_node_item(parent, link.label, link.target, target_has_links=link.target_has_links)
-                item.setData(0, LINK_ROLE, link)
-            if page.next_cursor is not None:
-                more = QTreeWidgetItem(parent, ("Load more…",))
-                more.setData(0, CURSOR_ROLE, page.next_cursor)
-                QTreeWidgetItem(more, ("Next page",)).setDisabled(True)
+            blocked = self.navigation.blockSignals(True)
+            try:
+                if marker is None:
+                    parent.setData(0, LOADED_ROLE, True)
+                for link in page.links:
+                    item = self._add_node_item(parent, link.label, link.target, target_has_links=link.target_has_links, before=marker)
+                    item.setData(0, LINK_ROLE, link)
+                if page.next_cursor is not None:
+                    more = marker if marker is not None else QTreeWidgetItem(parent, ("Show more",))
+                    more.setData(0, CURSOR_ROLE, page.next_cursor)
+                    more.setToolTip(0, f"Load up to {LINK_PAGE_SIZE} more entries")
+                    more.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                    more.setExpanded(False)
+                elif marker is not None:
+                    marker.setData(0, CURSOR_ROLE, None)
+                    marker.setHidden(True)
+                parent.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless)
+            finally:
+                self.navigation.blockSignals(blocked)
             self._continue_reveal()
         self._submit(request_key, self._controller.list_links, (ref, cursor, LINK_PAGE_SIZE), display)
 
     def _navigation_changed(self, current):
         if current is None:
             return
+        ref = current.data(0, REF_ROLE)
+        if not isinstance(ref, NodeRef) and isinstance(current.data(0, CURSOR_ROLE), str):
+            self.statusBar().showMessage("Select Show more to fetch the next page")
+            return
         self._pending_reveal = None
         self._pending_files_reveal = None
-        ref = current.data(0, Qt.ItemDataRole.UserRole)
         if not isinstance(ref, NodeRef):
             self._clear_details()
-            if isinstance(current.data(0, CURSOR_ROLE), str):
-                self.statusBar().showMessage("Expand or activate Load more to fetch the next page")
             return
         self._clear_details()
         self._submit("node", self._controller.get_node, (ref,), self._show_node)
@@ -550,13 +559,14 @@ class MainWindow(QMainWindow):
             self._expand_structure_target = False
             parent.setExpanded(True)
 
-    def _add_file_item(self, parent, entry):
+    def _add_file_item(self, parent, entry, before=None):
         ancestor = parent.data(0, ENTRY_ROLE)
         if ancestor is not None and entry.structure.path and ancestor.structure.path and entry.structure.path[0] == ancestor.structure.target:
             path = ancestor.structure.path + entry.structure.path[1:]
             structure = Link(entry.structure.label, entry.structure.relation, entry.structure.target, entry.structure.target_has_links, path)
             entry = NamespaceEntry(entry.ref, entry.name, entry.kind, structure, entry.directory_ref)
-        item = QTreeWidgetItem(parent, (entry.name,))
+        item = QTreeWidgetItem((entry.name,))
+        parent.insertChild(parent.indexOfChild(before) if before is not None else parent.childCount(), item)
         item.setData(0, REF_ROLE, entry.ref)
         item.setData(0, ENTRY_ROLE, entry)
         item.setToolTip(0, f"{entry.kind}; select to reveal its metadata in the structure tree")
@@ -570,7 +580,7 @@ class MainWindow(QMainWindow):
                     item.setData(0, CYCLE_ROLE, True)
                     return item
                 ancestor_item = ancestor_item.parent()
-            QTreeWidgetItem(item, ("Expand to list directory",)).setDisabled(True)
+            item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
         else:
             item.setData(0, LOADED_ROLE, True)
         return item
@@ -596,7 +606,7 @@ class MainWindow(QMainWindow):
             self._expand_structure_target = True
             self._file_selected(item)
 
-    def _file_activated(self, item):
+    def _file_activated(self, item, column=0):
         if isinstance(item.data(0, CURSOR_ROLE), str):
             self._file_expanded(item)
 
@@ -611,20 +621,24 @@ class MainWindow(QMainWindow):
             if page.next_cursor is not None and page.next_cursor == cursor:
                 self.relationship_label.setText("Cannot continue: the plugin returned the same directory cursor")
                 return
-            if marker is None:
-                self.file_tree.blockSignals(True)
-                parent.setData(0, LOADED_ROLE, True)
-                while parent.childCount():
-                    parent.takeChild(0)
-                self.file_tree.blockSignals(False)
-            else:
-                parent.removeChild(marker)
-            for child in page.entries:
-                self._add_file_item(parent, child)
-            if page.next_cursor is not None:
-                more = QTreeWidgetItem(parent, ("Load more files…",))
-                more.setData(0, CURSOR_ROLE, page.next_cursor)
-                QTreeWidgetItem(more, ("Next page",)).setDisabled(True)
+            blocked = self.file_tree.blockSignals(True)
+            try:
+                if marker is None:
+                    parent.setData(0, LOADED_ROLE, True)
+                for child in page.entries:
+                    self._add_file_item(parent, child, before=marker)
+                if page.next_cursor is not None:
+                    more = marker if marker is not None else QTreeWidgetItem(parent, ("Show more",))
+                    more.setData(0, CURSOR_ROLE, page.next_cursor)
+                    more.setToolTip(0, f"Load up to {LINK_PAGE_SIZE} more entries")
+                    more.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+                    more.setExpanded(False)
+                elif marker is not None:
+                    marker.setData(0, CURSOR_ROLE, None)
+                    marker.setHidden(True)
+                parent.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless)
+            finally:
+                self.file_tree.blockSignals(blocked)
             self._mark_related_files()
             self._continue_files_reveal()
         self._submit(key, self._controller.list_namespace, (entry.ref, cursor, LINK_PAGE_SIZE), display)
@@ -697,12 +711,23 @@ class MainWindow(QMainWindow):
                         return
                     marker = next((parent.child(i) for i in range(parent.childCount()) if isinstance(parent.child(i).data(0, CURSOR_ROLE), str)), None)
                     if marker is not None:
-                        self._load_namespace(parent, marker.data(0, CURSOR_ROLE), marker)
+                        if PAGINATION_HINT not in self.relationship_label.text():
+                            self.relationship_label.setText(self.relationship_label.text() + " " + PAGINATION_HINT)
+                        self._syncing_files = True
+                        try:
+                            ancestor = parent
+                            while ancestor is not None and ancestor is not root:
+                                ancestor.setExpanded(True)
+                                ancestor = ancestor.parent()
+                            self.file_tree.scrollToItem(marker)
+                        finally:
+                            self._syncing_files = False
                         return
                 self._pending_files_reveal = None
                 return
             parent = item
         self._pending_files_reveal = None
+        self.relationship_label.setText(self.relationship_label.text().replace(" " + PAGINATION_HINT, ""))
         self._syncing_files = True
         try:
             entry = parent.data(0, ENTRY_ROLE)
