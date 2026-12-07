@@ -81,7 +81,7 @@ class MainWindow(QMainWindow):
         toolbar = self.addToolBar("Image")
         toolbar.addAction(self.open_action)
         self.navigation = QTreeWidget(self)
-        self.navigation.setHeaderLabel("Filesystem structures — on-disk records")
+        self.navigation.setHeaderLabel("Filesystem structures - on-disk records")
         self.navigation.currentItemChanged.connect(self._navigation_changed)
         self.navigation.itemExpanded.connect(self._item_expanded)
         self.navigation.itemActivated.connect(self._item_activated)
@@ -89,7 +89,7 @@ class MainWindow(QMainWindow):
         self.navigation.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.navigation.customContextMenuRequested.connect(self._show_tree_menu)
         self.file_tree = QTreeWidget(self)
-        self.file_tree.setHeaderLabel("Files and folders — namespace")
+        self.file_tree.setHeaderLabel("Files and folders - namespace")
         self.file_tree.currentItemChanged.connect(self._file_selected)
         self.file_tree.itemExpanded.connect(self._file_expanded)
         self.file_tree.itemActivated.connect(self._file_activated)
@@ -210,7 +210,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _display_opened(self, opened):
-        self.setWindowTitle(f"Filesystem Inspector — {opened.path.name}")
+        self.setWindowTitle(f"Filesystem Inspector - {opened.path.name}")
         self._namespace_available = bool(opened.namespace_roots)
         labels = {c.id: c.label for c in opened.contexts}
         for entry in opened.namespace_roots:
@@ -223,7 +223,7 @@ class MainWindow(QMainWindow):
     def _show_roots(self, nodes, labels=None):
         for node in nodes:
             label = (labels or {}).get(node.ref.context_id, "")
-            title = node.title if not label or label in node.title or node.ref.context_id == "filesystem" else f"{label} — {node.title}"
+            title = node.title if not label or label in node.title or node.ref.context_id == "filesystem" else f"{label} - {node.title}"
             self._add_node_item(self.navigation.invisibleRootItem(), title, node.ref)
         self.navigation.setCurrentItem(self.navigation.topLevelItem(0))
 

@@ -196,7 +196,7 @@ class HexView(QWidget):
         self.editor.setPlainText("\n".join(lines))
         self._fit_page()
         self.page_label.setText(
-            f"{self._source_id}: 0x{self.page_start:X}–0x{self.page_start + length:X} "
+            f"{self._source_id}: 0x{self.page_start:X}-0x{self.page_start + length:X} "
             f"of 0x{size:X}"
         )
         self.previous_button.setEnabled(self.page_start > 0)

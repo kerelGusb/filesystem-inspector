@@ -290,7 +290,7 @@ class BtrfsSession(FilesystemSession):
                 continue
             if pointer is not None:
                 path.append(self.ref(f"root:{other}", f"pointer:{logical}:{pointer}"))
-            label = f"{self.tree_title(other)} — shared metadata {'pointer' if pointer is not None else 'block'} 0x{logical:X}"
+            label = f"{self.tree_title(other)} - shared metadata {'pointer' if pointer is not None else 'block'} 0x{logical:X}"
             links.append(Link(label, "snapshot_counterpart", path[-1], True, path))
         return tuple(links)
 
@@ -366,7 +366,7 @@ class BtrfsSession(FilesystemSession):
                 path.append(self.ref(f"root:{other}", f"extent:{other}:{number}:{target.item.key.offset}"))
                 if kind == "data":
                     path.append(self.ref(f"root:{other}", f"data:{other}:{number}:{target.item.key.offset}"))
-            label = f"{self.tree_title(other)} — {state}"
+            label = f"{self.tree_title(other)} - {state}"
             if target.item.key.offset != offset:
                 label += f"; extent containing file byte 0x{offset:X}"
             links.append(Link(label, "snapshot_counterpart", path[-1], True, path))
@@ -402,7 +402,7 @@ class BtrfsSession(FilesystemSession):
         if data is not None and key.type == 108:
             extent = c_btrfs.btrfs_file_extent_item_inline(data)
             storage = {0: "content stored inside this metadata record", 1: "points to separately stored file data", 2: "preallocated space; file reads as zeros"}.get(extent.type, "unknown storage type")
-            title += f" — {storage}"
+            title += f" - {storage}"
         return title
 
     def key_fields(self, key, logical, leaf, tree_id=None):
@@ -474,7 +474,7 @@ class BtrfsSession(FilesystemSession):
             raw, header = b.block(logical)
             fields = b.fields(header, logical, logical) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
             purpose = f"stores {header.nritems} metadata records" if not header.level else f"routes key ranges to {header.nritems} child blocks"
-            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} block 0x{logical:X} — {purpose}", kind, fields, b.ranges(logical, len(raw), logical),
+            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} block 0x{logical:X} - {purpose}", kind, fields, b.ranges(logical, len(raw), logical),
                              actions=self.block_counterparts(ref, logical))
         if kind == "item":
             loc = self.record_location(ref, *args)
