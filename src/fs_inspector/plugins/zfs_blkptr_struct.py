@@ -1,7 +1,7 @@
 from caterpillar.py import *
-#from caterpillar.types import *
 
-from fs_inspector.core.models import Field, SourceRange
+from fs_inspector.core.models import Field, Node, SourceRange
+from fs_inspector.core.plugin_api import LinkPage
 
 @bitfield(order=Dynamic)
 class AsizeAndVdev:
@@ -131,7 +131,7 @@ class BlkPtr:
 	fill_count: int64
 	checksum: Int(256)
 
-	def get_fields(self, source_id, offset, endian):
+	def _get_fields(self, source_id, offset, endian):
 		fields_vdev1 = self.vdev1.get_fields(source_id, offset, endian, "1")
 		fields_vdev2 = self.vdev1.get_fields(source_id, offset + 16, endian, "2")
 		fields_vdev3 = self.vdev1.get_fields(source_id, offset + 32, endian, "3")
@@ -143,6 +143,23 @@ class BlkPtr:
 			Field("fill count", self.fill_count, "", (SourceRange(source_id, offset + 88, 8),)),
 			Field("checksum", self.checksum, "", (SourceRange(source_id, offset + 96, 32),)),
 		])
+
+	def _get_self_node(self, ref, source_id, offset, endian):
+		return Node(
+			ref,
+			"Block pointer",
+			"blockpointer",
+			self._get_fields(source_id, offset, endian),
+			(SourceRange(source_id, offset, 128),)
+		)
+
+	def get_node(self, ref, key, source_id, offset, endian):
+		if key == "":
+			return self._get_self_node(ref, source_id, offset, endian)
+		raise NotImplementedError
+
+	def list_links(self, ref, key):
+		return LinkPage(())
 
 def decode_blkptr(data, endian):
 	return unpack(BlkPtr, data, order=endian)

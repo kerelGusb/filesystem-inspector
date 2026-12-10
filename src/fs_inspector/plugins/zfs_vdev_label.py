@@ -2,7 +2,7 @@ from fs_inspector.core.models import Link, NodeRef
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_nvpairs import NVListDecoder
-from fs_inspector.plugins.zfs_uberblock import Uberblock
+from fs_inspector.plugins.zfs_uberblock import UberblockArray
 
 class NVPairs:
 	def __init__(self, enc_method_and_host_endian, nvlist):
@@ -15,7 +15,7 @@ class VDevLabel:
 		self._source_id = source_id
 		self._offset = offset
 		self._nvpairs = None
-		self._uberblock = Uberblock(self._input_set, self._source_id, self._offset + 128 * 1024)
+		self._uberblock_array = UberblockArray(self._input_set, self._source_id, self._offset + 128 * 1024)
 
 	def _get_blank_space_node(self, ref):
 		return Node(ref, "Blank space", "blank_space", (), (SourceRange(self._source_id, self._offset, 8 * 1024),))
@@ -66,8 +66,8 @@ class VDevLabel:
 				if key_split[1] == "":
 					return self._get_nvpairs_node(ref)
 				return self._nvpairs.nvlist.value.get_node(ref, key_split[1], self._source_id, self._offset + 16 * 1024)
-			case "uberblock":
-				return self._uberblock.get_node(ref, key_split[1])
+			case "uberblock_array":
+				return self._uberblock_array.get_node(ref, key_split[1])
 
 
 	def _get_children_links(self, ref):
@@ -76,7 +76,7 @@ class VDevLabel:
                     Link("Blank space", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}blank_space:"), False),
                     Link("Boot header", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}boot_header:"), False),
                     Link("Name/value pairs", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}nvpairs:")),
-                    Link("Uberblock array", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}uberblock:")),
+                    Link("Uberblock array", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}uberblock_array:")),
                 )
             )
 
@@ -93,10 +93,8 @@ class VDevLabel:
 				if self._nvpairs == None:
 					self._read_nvpairs()
 				return self._nvpairs.nvlist.value.list_links(ref, key_split[1])
-			case "uberblock":
-				# TODO
-				#return LinkPage(())
-				return self._uberblock.list_links(ref, key_split[1])
+			case "uberblock_array":
+				return self._uberblock_array.list_links(ref, key_split[1])
 
 	def _read_nvpairs(self):
 		data = self._input_set.read_at(self._source_id, self._offset + 16 * 1024, 112 * 1024)

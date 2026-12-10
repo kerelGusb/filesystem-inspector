@@ -12,7 +12,7 @@ from fs_inspector.core.plugin_api import (
 )
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_vdev_label import VDevLabel
-from fs_inspector.plugins.zfs_uberblock import Uberblock
+from fs_inspector.plugins.zfs_uberblock import UberblockArray
 
 CANDIDATE_ID = "vdev" # which one?
 CONTEXT_ID = "current"
@@ -27,7 +27,7 @@ class ZfsPlugin(FilesystemPlugin):
 
     def probe(self, input_set, limits):
         source_id = input_set.source_ids[0]
-        uberblock = Uberblock(input_set, source_id, 128 * 1024)
+        uberblock = UberblockArray(input_set, source_id, 128 * 1024)
         if uberblock.check_magic():
             return ProbeResult((
                 ProbeCandidate(
