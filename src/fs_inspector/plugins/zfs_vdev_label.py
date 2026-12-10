@@ -3,6 +3,7 @@ from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_nvpairs import NVListDecoder
 from fs_inspector.plugins.zfs_uberblock import UberblockArray
+from fs_inspector.plugins.zfs_struct import Address
 
 class NVPairs:
 	def __init__(self, enc_method_and_host_endian, nvlist):
@@ -67,7 +68,7 @@ class VDevLabel:
 					return self._get_nvpairs_node(ref)
 				return self._nvpairs.nvlist.value.get_node(ref, key_split[1], self._source_id, self._offset + 16 * 1024)
 			case "uberblock_array":
-				return self._uberblock_array.get_node(ref, key_split[1])
+				return self._uberblock_array.get_node(ref, key_split[1], Address(self._input_set, self._source_id, self._offset + 128 * 1024, None))
 
 
 	def _get_children_links(self, ref):
@@ -94,7 +95,7 @@ class VDevLabel:
 					self._read_nvpairs()
 				return self._nvpairs.nvlist.value.list_links(ref, key_split[1])
 			case "uberblock_array":
-				return self._uberblock_array.list_links(ref, key_split[1])
+				return self._uberblock_array.list_links(ref, key_split[1], Address(self._input_set, self._source_id, self._offset + 128 * 1024, None))
 
 	def _read_nvpairs(self):
 		data = self._input_set.read_at(self._source_id, self._offset + 16 * 1024, 112 * 1024)

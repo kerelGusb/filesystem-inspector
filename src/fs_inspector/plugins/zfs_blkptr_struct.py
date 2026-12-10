@@ -2,6 +2,8 @@ from caterpillar.py import *
 
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
+from fs_inspector.plugins.zfs_struct import Address, Child, Struct
+from fs_inspector.plugins.zfs_dnode_phys import decode_dnode_phys
 
 @bitfield(order=Dynamic)
 class AsizeAndVdev:
@@ -119,10 +121,8 @@ class VDev:
 		]
 
 @struct(order=Dynamic)
-class BlkPtr:
-	vdev1: VDev
-	vdev2: VDev
-	vdev3: VDev
+class BlkPtr(Struct):
+	vdevs: VDev[3]
 	props: BDXLevelEtc
 	rewrite: Rewrite
 	_: int64
@@ -132,9 +132,9 @@ class BlkPtr:
 	checksum: Int(256)
 
 	def _get_fields(self, source_id, offset, endian):
-		fields_vdev1 = self.vdev1.get_fields(source_id, offset, endian, "1")
-		fields_vdev2 = self.vdev1.get_fields(source_id, offset + 16, endian, "2")
-		fields_vdev3 = self.vdev1.get_fields(source_id, offset + 32, endian, "3")
+		fields_vdev1 = self.vdevs[0].get_fields(source_id, offset, endian, "1")
+		fields_vdev2 = self.vdevs[1].get_fields(source_id, offset, endian, "2")
+		fields_vdev3 = self.vdevs[2].get_fields(source_id, offset, endian, "3")
 		fields_props = self.props.get_fields(source_id, offset + 48, endian)
 		fields_rewrite = self.rewrite.get_fields(source_id, offset + 56, endian)
 		return tuple(fields_vdev1 + fields_vdev2 + fields_vdev3 + fields_props + fields_rewrite + [
@@ -144,22 +144,52 @@ class BlkPtr:
 			Field("checksum", self.checksum, "", (SourceRange(source_id, offset + 96, 32),)),
 		])
 
-	def _get_self_node(self, ref, source_id, offset, endian):
+	def _get_self_node(self, ref, address):
 		return Node(
 			ref,
 			"Block pointer",
-			"blockpointer",
-			self._get_fields(source_id, offset, endian),
-			(SourceRange(source_id, offset, 128),)
+			"block_pointer",
+			self._get_fields(address.source_id, address.offset, address.endian),
+			(SourceRange(address.source_id, address.offset, 128),),
 		)
 
-	def get_node(self, ref, key, source_id, offset, endian):
-		if key == "":
-			return self._get_self_node(ref, source_id, offset, endian)
-		raise NotImplementedError
+	def read_dnode(self, key, address):
+		# TODO: what's the real length?
+		data = address.input_set.read_at(address.source_id, address.offset, 512)
+		return decode_dnode_phys(data, address.endian)
 
-	def list_links(self, ref, key):
-		return LinkPage(())
+	def children(self):
+		return [
+			Child(
+				lambda key, address: self.read_dnode(key, address),
+				"vdev1",
+				"VDev1",
+				"TODO: relation",
+			),
+			Child(
+				lambda key, address: self.read_dnode(key, address),
+				"vdev2",
+				"VDev2",
+				"TODO: relation",
+			),
+			Child(
+				lambda key, address: self.read_dnode(key, address),
+				"vdev3",
+				"VDev3",
+				"TODO: relation",
+			),
+		]
+
+	def get_child_address(self, key, address):
+		if key.startswith("vdev"):
+			index = int(key[len("vdev"):])
+			return Address(
+				address.input_set,
+				address.source_id,
+				self.vdevs[index-1].word2.offset * 512 + 4 * 1024 * 1024,
+				address.endian
+			)
+		raise NotImplementedError
 
 def decode_blkptr(data, endian):
 	return unpack(BlkPtr, data, order=endian)

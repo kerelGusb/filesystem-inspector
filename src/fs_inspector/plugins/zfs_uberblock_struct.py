@@ -5,9 +5,10 @@ from datetime import datetime
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_blkptr_struct import BlkPtr, decode_blkptr
+from fs_inspector.plugins.zfs_struct import Struct, Child, Address
 
 @struct(order=Dynamic)
-class UberblockStruct:
+class UberblockStruct(Struct):
     magic             : uint64
     version           : uint64
     txg               : uint64
@@ -36,42 +37,22 @@ class UberblockStruct:
             Field("raidz reflow info", self.raidz_reflow_info, "", (SourceRange(source_id, offset + 208, 8),)),
         )
 
-    def _get_self_node(self, ref, source_id, offset, endian):
+    def _get_self_node(self, ref, address):
         return Node(
             ref,
             "Uberblock",
             "uberblock",
-            self._get_fields(source_id, offset, endian),
-            (SourceRange(source_id, offset, 216),)
+            self._get_fields(address.source_id, address.offset, address.endian),
+            (SourceRange(address.source_id, address.offset, 216),)
         )
 
-    def get_node(self, ref, key, source_id, offset, endian):
-        if key == "":
-            return self._get_self_node(ref, source_id, offset, endian)
-        key_split = key.split(":", maxsplit=1)
-        if key_split[0] == "block_pointer":
-            return self.rootbp.get_node(ref, key_split[1], source_id, offset + 40, endian)
-        print(key_split[0])
-        raise NotImplementedError
+    def children(self):
+        return [
+            Child(lambda key, address: self.rootbp, "block_pointer", "Block pointer", "TODO: relation")
+        ]
 
-    def _get_children_links(self, ref):
-        return LinkPage((
-            Link("Block pointer", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}block_pointer:")),
-        ))
-
-    def list_links(self, ref, key):
-        print(f"uberblock_struct list_links key={key}")
-        if key == "":
-            return self._get_children_links(ref)
-        key_split = key.split(":", maxsplit=1)
-        if key_split[0] == "block_pointer":
-            return self.rootbp.list_links(ref, key_split[1])
-
+    def get_child_address(self, key, address):
+        return Address(address.input_set, address.source_id, address.offset + 40, address.endian)
 
 def decode_uberblock(data, endian):
     return unpack(UberblockStruct, data, order=endian)
-
-
-
-#+ self.rootbp.get_fields(source_id, offset + 40, endian)
-

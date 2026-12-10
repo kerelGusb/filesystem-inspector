@@ -3,10 +3,10 @@ from datetime import datetime
 from fs_inspector.core.models import Link, NodeRef
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange
-from fs_inspector.plugins.zfs_block_pointer import BlockPointer
 from fs_inspector.plugins.zfs_uberblock_struct import UberblockStruct, decode_uberblock
+from fs_inspector.plugins.zfs_struct import Struct, Child, Address
 
-class UberblockArray:
+class UberblockArray(Struct):
     def __init__(self, input_set, source_id, offset):
         self._input_set = input_set
         self._source_id = source_id
@@ -31,67 +31,35 @@ class UberblockArray:
             return self._endian
         raise ValueError("Wrong uberblock magic")
 
-    def _get_self_node(self, ref):
+    def _get_self_node(self, ref, address):
         return Node(
             ref,
             "Uberblock array",
             "uberblock_array",
             (),
-            (SourceRange(self._source_id, self._offset, 2048),),
+            (SourceRange(address.source_id, address.offset, 2048),),
         )
 
-    def get_node(self, ref, key):
-        if self._uberblocks == None:
-            self._read_fields()
-        if key == "":
-            return self._get_self_node(ref)
-        key_split = key.split(":", maxsplit=1)
-
-        if key_split[0].startswith("uberblock"):
-            index = int(key_split[0][len("uberblock"):])
-            if self._uberblocks[index] == None:
-                self._uberblocks[index] = decode_uberblock(
+    def _get_uberblock(self, key):
+        index = int(key[len("uberblock"):])
+        if self._uberblocks[index] == None:
+            self._uberblocks[index] = decode_uberblock(
                     self._input_set.read_at(self._source_id, self._offset + 1024 * index, 216),
                     self.endian() == "little"
                 )
-            return self._uberblocks[index].get_node(
-                ref,
-                key_split[1],
-                self._source_id,
-                self._offset + 1024 * index,
-                self.endian() == "little"
+        return self._uberblocks[index]
+
+    def children(self):
+        return [
+            Child(
+                lambda key, address: self._get_uberblock(key),
+                f"uberblock{index}",
+                f"Uberblock {index}",
+                "TODO: relation"
             )
-        raise NotImplementedError
-
-    def _get_children_links(self, ref):
-        print(f"_get_children_links in uberblock: '{ref.key}uberblock0:'")
-        return LinkPage(tuple([
-            Link(f"Uberblock {index}", "TODO", NodeRef(ref.session_id, ref.context_id, f"{ref.key}uberblock{index}:"))
             for index in range(128)
-        ]))
-
-    def list_links(self, ref, key):
-        print(f"list_links in uberblock: key='{key}'")
-        if key == "":
-            return self._get_children_links(ref)
-        key_split = key.split(":", maxsplit=1)
-        if key_split[0].startswith("uberblock"):
-            index = int(key_split[0][len("uberblock"):])
-            if self._uberblocks[index] == None:
-                self._uberblocks[index] = decode_uberblock(
-                    self._input_set.read_at(self._source_id, self._offset + 1024 * index, 216),
-                    self.endian() == "little"
-                )
-            return self._uberblocks[index].list_links(ref, key_split[1])
-        return LinkPage(())
-
-    def _read_fields(self):
-        data = self._input_set.read_at(self._source_id, self._offset, 1024 + 216)
-        if data[0:8] == b"\x00\xba\xb1\x0c\x00\x00\x00\x00":
-            self._endian = "big"
-        if data[0:8] == b"\x0c\xb1\xba\x00\x00\x00\x00\x00":
-            self._endian = "little"
-        self._uberblocks = [
-            decode_uberblock(data[0:216], self._endian == "little"),
-            decode_uberblock(data[1024:1024+216], self._endian == "little"),
         ]
+
+    def get_child_address(self, key, address):
+        index = int(key[len("uberblock"):])
+        return Address(address.input_set, address.source_id, address.offset + 1024 * index, self.endian() == "little")
