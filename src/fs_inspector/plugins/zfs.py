@@ -12,6 +12,7 @@ from fs_inspector.core.plugin_api import (
 )
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_vdev_label import VDevLabel
+from fs_inspector.plugins.zfs_uberblock import Uberblock
 
 CANDIDATE_ID = "vdev" # which one?
 CONTEXT_ID = "current"
@@ -25,17 +26,18 @@ class ZfsPlugin(FilesystemPlugin):
     descriptor = PluginDescriptor("zfs", "ZFS", "0.1.0", API_VERSION)
 
     def probe(self, input_set, limits):
-        # TODO
-        return ProbeResult(
-            (
+        source_id = input_set.source_ids[0]
+        uberblock = Uberblock(input_set, source_id, 128 * 1024)
+        if uberblock.check_magic():
+            return ProbeResult((
                 ProbeCandidate(
                     CANDIDATE_ID,
                     "zfs vdev",
                     "supported",
                     (),
                 ),
-            )
-        )
+            ))
+        return ProbeResult(diagnostics=("Cannot read the zfs signature",))
 
     def open(
         self,
