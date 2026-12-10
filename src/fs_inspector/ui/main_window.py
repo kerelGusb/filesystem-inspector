@@ -81,7 +81,8 @@ class MainWindow(QMainWindow):
         toolbar = self.addToolBar("Image")
         toolbar.addAction(self.open_action)
         self.navigation = QTreeWidget(self)
-        self.navigation.setHeaderLabel("Filesystem structures - on-disk records")
+        self.navigation.setHeaderLabel("Filesystem structures")
+        self.navigation.headerItem().setToolTip(0, "On-disk structures and their references")
         self.navigation.currentItemChanged.connect(self._navigation_changed)
         self.navigation.itemExpanded.connect(self._item_expanded)
         self.navigation.itemActivated.connect(self._item_activated)
@@ -89,7 +90,8 @@ class MainWindow(QMainWindow):
         self.navigation.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.navigation.customContextMenuRequested.connect(self._show_tree_menu)
         self.file_tree = QTreeWidget(self)
-        self.file_tree.setHeaderLabel("Files and folders - namespace")
+        self.file_tree.setHeaderLabel("Files and folders")
+        self.file_tree.headerItem().setToolTip(0, "Files and directories reconstructed from filesystem records")
         self.file_tree.currentItemChanged.connect(self._file_selected)
         self.file_tree.itemExpanded.connect(self._file_expanded)
         self.file_tree.itemActivated.connect(self._file_activated)
@@ -223,8 +225,8 @@ class MainWindow(QMainWindow):
     def _show_roots(self, nodes, labels=None):
         for node in nodes:
             label = (labels or {}).get(node.ref.context_id, "")
-            title = node.title if not label or label in node.title or node.ref.context_id == "filesystem" else f"{label} - {node.title}"
-            self._add_node_item(self.navigation.invisibleRootItem(), title, node.ref)
+            title = node.title if not label or len(labels or {}) == 1 or label in node.title or node.ref.context_id == "filesystem" else f"{label} - {node.title}"
+            self._add_node_item(self.navigation.invisibleRootItem(), title, node.ref, description=node.description)
         self.navigation.setCurrentItem(self.navigation.topLevelItem(0))
 
     def _submit(self, key, function, args, callback):
@@ -315,7 +317,7 @@ class MainWindow(QMainWindow):
 
     def _add_node_item(
         self, parent, label, ref,
-        *, target_has_links = None, before=None,
+        *, target_has_links = None, before=None, description="",
     ):
         ancestor = parent
         repeats_ancestor = False
@@ -326,7 +328,7 @@ class MainWindow(QMainWindow):
             ancestor = ancestor.parent()
         item = QTreeWidgetItem((f"{label} [already in path]" if repeats_ancestor else label,))
         parent.insertChild(parent.indexOfChild(before) if before is not None else parent.childCount(), item)
-        item.setToolTip(0, label)
+        item.setToolTip(0, description or label)
         item.setData(0, REF_ROLE, ref)
         if repeats_ancestor:
             item.setData(0, CYCLE_ROLE, True)
@@ -383,7 +385,7 @@ class MainWindow(QMainWindow):
                 if marker is None:
                     parent.setData(0, LOADED_ROLE, True)
                 for link in page.links:
-                    item = self._add_node_item(parent, link.label, link.target, target_has_links=link.target_has_links, before=marker)
+                    item = self._add_node_item(parent, link.label, link.target, target_has_links=link.target_has_links, before=marker, description=link.description)
                     item.setData(0, LINK_ROLE, link)
                 if page.next_cursor is not None:
                     more = marker if marker is not None else QTreeWidgetItem(parent, ("Show more",))
@@ -417,6 +419,9 @@ class MainWindow(QMainWindow):
 
     def _show_node(self, node):
         self._shown_node = node
+        item = self.navigation.currentItem()
+        if item is not None and item.data(0, REF_ROLE) == node.ref and node.description:
+            item.setToolTip(0, node.description)
         self._update_tree_menu(node)
         self._node_ranges = node.ranges
         self._node_views = node.views
@@ -563,7 +568,7 @@ class MainWindow(QMainWindow):
         ancestor = parent.data(0, ENTRY_ROLE)
         if ancestor is not None and entry.structure.path and ancestor.structure.path and entry.structure.path[0] == ancestor.structure.target:
             path = ancestor.structure.path + entry.structure.path[1:]
-            structure = Link(entry.structure.label, entry.structure.relation, entry.structure.target, entry.structure.target_has_links, path)
+            structure = Link(entry.structure.label, entry.structure.relation, entry.structure.target, entry.structure.target_has_links, path, entry.structure.description)
             entry = NamespaceEntry(entry.ref, entry.name, entry.kind, structure, entry.directory_ref)
         item = QTreeWidgetItem((entry.name,))
         parent.insertChild(parent.indexOfChild(before) if before is not None else parent.childCount(), item)

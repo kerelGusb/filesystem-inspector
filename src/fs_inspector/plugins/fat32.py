@@ -231,7 +231,8 @@ class Fat32Session(FilesystemSession):
                 links = []
                 for index in range(start, min(file.cluster_count, start + limit)):
                     block = file.resolve(index)
-                    links.append(Link(f"Cluster {index} (physical {block.cluster}, {block.length} bytes)", "data", self.ref(f"filecluster:{args[0]}:{args[1]}:{index}"), False))
+                    links.append(Link(f"Cluster {index}: {block.cluster}", "data", self.ref(f"filecluster:{args[0]}:{args[1]}:{index}"), False,
+                                      description=f"File cluster {index} is stored in physical cluster {block.cluster}; {block.length} bytes"))
                 return LinkPage(tuple(links), str(start + limit) if start + limit < file.cluster_count else None)
         links = self.fixed_links(ref, kind, args)
         return LinkPage(tuple(links[start:start + limit]), str(start + limit) if start + limit < len(links) else None)

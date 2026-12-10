@@ -1,17 +1,33 @@
 TREE_NAMES = {
-    1: "Root tree - locations of subvolumes and metadata trees",
-    2: "Extent tree - allocated blocks and their references",
-    3: "Chunk tree - logical addresses mapped to device locations",
-    4: "Device tree - physical ranges allocated to chunks",
-    5: "Top-level file tree - names, inode metadata and file extents",
-    7: "Checksum tree - checksums of file data",
-    8: "Quota tree - space usage and limits",
-    9: "UUID tree - look up subvolumes by UUID",
-    10: "Free-space tree - ranges available for allocation",
-    11: "Block-group tree",
-    12: "RAID stripe tree",
-    (1 << 64) - 8: "Tree relocation tree",
-    (1 << 64) - 9: "Data relocation tree",
+    1: 'Root tree',
+    2: 'Extent tree',
+    3: 'Chunk tree',
+    4: 'Device tree',
+    5: 'Top-level file tree',
+    7: 'Checksum tree',
+    8: 'Quota tree',
+    9: 'UUID tree',
+    10: 'Free-space tree',
+    11: 'Block-group tree',
+    12: 'RAID stripe tree',
+    18446744073709551608: 'Tree relocation tree',
+    18446744073709551607: 'Data relocation tree',
+}
+
+TREE_DESCRIPTIONS = {
+    1: 'locations of subvolumes and metadata trees',
+    2: 'allocated blocks and their references',
+    3: 'logical addresses mapped to device locations',
+    4: 'physical ranges allocated to chunks',
+    5: 'names, inode metadata and file extents',
+    7: 'checksums of file data',
+    8: 'space usage and limits',
+    9: 'look up subvolumes by UUID',
+    10: 'ranges available for allocation',
+    11: 'Block-group tree',
+    12: 'RAID stripe tree',
+    18446744073709551608: 'Tree relocation tree',
+    18446744073709551607: 'Data relocation tree',
 }
 
 ITEM_TYPES = {
@@ -36,7 +52,7 @@ ITEM_TYPES = {
 }
 
 
-def key_label(objectid, type, offset):
+def key_description(objectid, type, offset):
     if type == 1:
         return f"Inode metadata: size, permissions and owner (inode {objectid})"
     if type == 12:
@@ -112,8 +128,55 @@ def key_meanings(type):
             "offset": offsets.get(type, "Type-specific key value; not necessarily a physical address")}
 
 
-def chunk_label(logical, flags):
+def chunk_description(logical, flags):
     uses = [name for bit, name in ((1, "Data"), (2, "System metadata"), (4, "Metadata")) if flags & bit]
     profile = "DUP" if flags & 0x20 else "SINGLE"
     placement = "two physical copies on this device" if profile == "DUP" else "one physical copy"
     return f"{' / '.join(uses) or 'Unknown'} chunk at logical 0x{logical:X} ({profile}: {placement})"
+
+
+
+def key_label(objectid, type, offset):
+    if type == 1:
+        return f"Inode {objectid}"
+    if type == 12:
+        return f"Name ref: inode {objectid}"
+    if type == 13:
+        return f"Extended ref: inode {objectid}"
+    if type == 24:
+        return f"Attributes: inode {objectid}"
+    if type == 84:
+        return f"Name lookup: dir {objectid}"
+    if type == 96:
+        return f"Entry {offset}: dir {objectid}"
+    if type == 108:
+        return f"Extent: inode {objectid}, offset {offset}"
+    if type == 128:
+        return f"Checksums at 0x{offset:X}"
+    if type == 132:
+        return f"Tree root {objectid}"
+    if type == 144:
+        return f"Parent root {offset}"
+    if type == 156:
+        return f"Child root {offset}"
+    if type == 168:
+        return f"Allocated extent 0x{objectid:X}"
+    if type == 169:
+        return f"Metadata block 0x{objectid:X}"
+    if type == 192:
+        return f"Block group 0x{objectid:X}"
+    if type == 204:
+        return f"Device extent 0x{offset:X}"
+    if type == 216:
+        return f"Device {offset}"
+    if type == 228:
+        return f"Chunk 0x{offset:X}"
+    if type == 48:
+        return f"Orphan {offset}"
+    return f"Type {type}: object {objectid}"
+
+
+def chunk_label(logical, flags):
+    uses = [name for bit, name in ((1, "Data"), (2, "System"), (4, "Metadata")) if flags & bit]
+    profile = "DUP" if flags & 0x20 else "SINGLE"
+    return f"{'/'.join(uses) or 'Unknown'} chunk 0x{logical:X} ({profile})"

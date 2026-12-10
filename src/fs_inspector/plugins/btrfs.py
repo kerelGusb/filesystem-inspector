@@ -12,7 +12,7 @@ from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
 from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
 from fs_inspector.plugins.btrfs_backend import BtrfsBackend, HEADER_SIZE, SUPER_OFFSET, SUPER_SIZE, read_super
 from fs_inspector.plugins.btrfs_views import BtrfsFileView
-from fs_inspector.plugins.btrfs_labels import ITEM_TYPES, TREE_NAMES, chunk_label, key_label, key_meanings
+from fs_inspector.plugins.btrfs_labels import ITEM_TYPES, TREE_NAMES, TREE_DESCRIPTIONS, chunk_label, chunk_description, key_label, key_description, key_meanings
 
 
 class BtrfsPlugin(FilesystemPlugin):
@@ -203,13 +203,13 @@ class BtrfsSession(FilesystemSession):
                 return tuple(self.ref(ref.context_id, f"inode:{root}:{number}") for number in numbers[:64])
         return ()
 
-    def node(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), identity=None, actions=()):
+    def node(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), identity=None, actions=(), description=""):
         if identity is not None:
             try:
                 actions = self.counterparts(ref, *identity)
             except (KeyError, ValueError, EOFError, BtrfsError) as exc:
                 diagnostics += (f"Snapshot counterpart lookup unavailable: {exc}",)
-        return Node(ref, title, f"btrfs.{kind}", fields, ranges, diagnostics, views, actions)
+        return Node(ref, title, f"btrfs.{kind}", fields, ranges, diagnostics, views, actions, description)
 
     def lineage(self, root_id):
         root = self.root_items[root_id]
@@ -374,32 +374,43 @@ class BtrfsSession(FilesystemSession):
 
     def tree_title(self, tree_id):
         if tree_id in TREE_NAMES:
-            return f"{TREE_NAMES[tree_id]} (tree {tree_id})"
+            return f"{TREE_NAMES[tree_id]} ({tree_id})"
         context = next((c for c in self._contexts if c.id == f"root:{tree_id}"), None)
         return f"File tree: {context.label}" if context else f"Metadata tree {tree_id}"
 
-    def record_title(self, key, data=None, tree_id=None):
-        title = key_label(key.objectid, key.type, key.offset)
+    def tree_description(self, tree_id):
+        return TREE_DESCRIPTIONS.get(tree_id, "File names, inode metadata and file extents of this subvolume")
+
+    def record_title(self, key, data=None, tree_id=None, detailed=False):
+        label = key_description if detailed else key_label
+        title = label(key.objectid, key.type, key.offset)
         if tree_id == 1 and key.type == 12:
-            title = f"Root-tree name reference: object {key.objectid}, parent directory {key.offset}"
+            title = f"Root-tree name reference: object {key.objectid}, parent directory {key.offset}" if detailed else f"Root name ref: {key.objectid}"
         if data is not None and key.type in (84, 96):
             try:
                 names = [entry.name.decode("utf-8", "backslashreplace") for at, entry, size in self.backend.directory_records(data)]
                 if names:
-                    title = f"{', '.join(names[:3])}{', ...' if len(names) > 3 else ''} - {title}"
+                    if detailed:
+                        title = f"{', '.join(names[:3])}{', ...' if len(names) > 3 else ''}: {title}"
+                    else:
+                        title = f"{'Name' if key.type == 84 else 'Entry'}: {names[0]}"
+                        if len(names) > 1:
+                            title += f" (+{len(names) - 1})"
             except (ValueError, EOFError):
                 title += " (invalid directory payload)"
         if data is not None and key.type == 228:
             chunk = self.backend.fs._logical_fh.chunk_at(key.offset)
-            title = chunk_label(key.offset, int(chunk.type))
+            title = (chunk_description if detailed else chunk_label)(key.offset, int(chunk.type))
         if data is not None and key.type == 132:
-            title = f"Root location: {self.tree_title(key.objectid)}"
+            title = f"Root: {self.tree_title(key.objectid)}"
+            if detailed:
+                title += ". " + self.tree_description(key.objectid)
         if data is not None and key.type in (144, 156):
             entry = c_btrfs.btrfs_root_ref(data)
             name = entry.name.decode("utf-8", "backslashreplace")
             parent, child = (key.offset, key.objectid) if key.type == 144 else (key.objectid, key.offset)
-            title = f"Subvolume '{name}': root {child} is in parent root {parent}, directory inode {entry.dirid}"
-        if data is not None and key.type == 108:
+            title = f"Subvolume '{name}': root {child} is in parent root {parent}, directory inode {entry.dirid}" if detailed else f"{'Parent' if key.type == 144 else 'Subvolume'}: {name} ({parent if key.type == 144 else child})"
+        if detailed and data is not None and key.type == 108:
             extent = c_btrfs.btrfs_file_extent_item_inline(data)
             storage = {0: "content stored inside this metadata record", 1: "points to separately stored file data", 2: "preallocated space; file reads as zeros"}.get(extent.type, "unknown storage type")
             title += f" - {storage}"
@@ -413,7 +424,7 @@ class BtrfsSession(FilesystemSession):
         for field in fields:
             field.description = meanings[field.name]
             field.name = "key." + field.name
-        return (Field("Record type", ITEM_TYPES.get(key.type, f"Unknown type {key.type}"), self.record_title(key, tree_id=tree_id)),) + fields
+        return (Field("Record type", ITEM_TYPES.get(key.type, f"Unknown type {key.type}"), self.record_title(key, tree_id=tree_id, detailed=True)),) + fields
 
     def inode(self, root, number):
         loc = self.backend.find(root, number, 1)
@@ -468,14 +479,14 @@ class BtrfsSession(FilesystemSession):
             raw, header = b.block(tree.root_offset)
             fields = b.fields(header, tree.root_offset, tree.root_offset) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
             return self.node(ref, self.tree_title(tree_id), "block", fields, b.ranges(tree.root_offset, len(raw), tree.root_offset),
-                             actions=self.tree_counterparts(ref, tree_id))
+                             actions=self.tree_counterparts(ref, tree_id), description=self.tree_description(tree_id))
         if kind == "block":
             logical, = args
             raw, header = b.block(logical)
             fields = b.fields(header, logical, logical) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
             purpose = f"stores {header.nritems} metadata records" if not header.level else f"routes key ranges to {header.nritems} child blocks"
-            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} block 0x{logical:X} - {purpose}", kind, fields, b.ranges(logical, len(raw), logical),
-                             actions=self.block_counterparts(ref, logical))
+            return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} 0x{logical:X}", kind, fields, b.ranges(logical, len(raw), logical),
+                             actions=self.block_counterparts(ref, logical), description=purpose)
         if kind == "item":
             loc = self.record_location(ref, *args)
             root = loc.tree_id
@@ -496,9 +507,10 @@ class BtrfsSession(FilesystemSession):
                             field.name = f"stripe[{index}].{field.name}"
                             fields += (field,)
             title = self.record_title(loc.item.key, loc.data, root)
-            fields = (Field("Meaning", title, "Explanation derived from the record key and payload"),) + fields
+            description = self.record_title(loc.item.key, loc.data, root, detailed=True)
+            fields = (Field("Meaning", description, "Explanation derived from the record key and payload"),) + fields
             ranges = b.ranges(loc.descriptor, len(c_btrfs.btrfs_item), loc.leaf) + b.ranges(loc.logical, len(loc.data), loc.leaf)
-            return self.node(ref, title, kind, fields, ranges, identity=(root, objectid, type, offset))
+            return self.node(ref, title, kind, fields, ranges, identity=(root, objectid, type, offset), description=description)
         if kind == "pointer":
             logical, index = args
             raw, header = b.block(logical)
@@ -509,8 +521,9 @@ class BtrfsSession(FilesystemSession):
             position = logical + HEADER_SIZE + index * width
             fields = self.key_fields(pointer.key, position, logical, header.owner) + b.fields(pointer, position, logical, names=("blockptr", "generation"))
             fields = (Field("Meaning", "Search boundary for a child subtree; this is not a leaf record"),) + fields
-            return self.node(ref, f"Child subtree from: {self.record_title(pointer.key, tree_id=header.owner)}", kind, fields, b.ranges(position, width, logical),
-                             actions=self.block_counterparts(ref, logical, index))
+            return self.node(ref, f"Pointer 0x{pointer.blockptr:X}", kind, fields, b.ranges(position, width, logical),
+                             actions=self.block_counterparts(ref, logical, index),
+                             description="Child subtree starting with: " + self.record_title(pointer.key, tree_id=header.owner, detailed=True))
         if kind == "inode":
             root, number = args
             loc, inode = self.inode(root, number)
@@ -556,8 +569,10 @@ class BtrfsSession(FilesystemSession):
                              identity=(root, number, 108, offset))
         raise KeyError(ref.key)
 
-    def link(self, ref, key, label, relation="references", expandable=None, context=None, path=()):
-        return Link(label, relation, self.ref(context or ref.context_id, key), expandable, path)
+    def link(self, ref, key, label, relation="references", expandable=None, context=None, path=(), description=""):
+        if not description and key.startswith("tree:"):
+            description = self.tree_description(int(key.split(":")[1]))
+        return Link(label, relation, self.ref(context or ref.context_id, key), expandable, path, description)
 
     def fixed_links(self, ref, kind, args):
         b = self.backend
@@ -585,9 +600,11 @@ class BtrfsSession(FilesystemSession):
                 target = f"pointer:{logical}:{index}" if header.level else f"item:{logical}:{index}"
                 data = None if header.level else raw[HEADER_SIZE + item.offset:HEADER_SIZE + item.offset + item.size]
                 label = self.record_title(key, data, header.owner)
+                description = self.record_title(key, data, header.owner, detailed=True)
                 if header.level:
-                    label = f"Child subtree from: {label}"
-                links.append(self.link(ref, target, label, expandable=bool(header.level) or key.type in (1, 96, 108, 132)))
+                    label = f"Pointer 0x{item.blockptr:X}"
+                    description = "Child subtree starting with: " + description
+                links.append(self.link(ref, target, label, expandable=bool(header.level) or key.type in (1, 96, 108, 132), description=description))
             return links
         if kind == "pointer":
             logical, index = args
@@ -647,7 +664,7 @@ class BtrfsSession(FilesystemSession):
                 if active != item.bytenr:
                     return [self.link(ref, f"block:{item.bytenr}", f"Stored root block 0x{item.bytenr:X}")]
                 target = self.ref(context, f"tree:{objectid}")
-                return [Link(self.tree_title(objectid), "references", target, True, self.tree_path(objectid))]
+                return [Link(self.tree_title(objectid), "references", target, True, self.tree_path(objectid), self.tree_description(objectid))]
         if kind == "extent":
             root, number, offset = args
             return [self.link(ref, f"data:{root}:{number}:{offset}", "Stored data", expandable=False)]

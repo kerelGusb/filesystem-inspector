@@ -77,7 +77,7 @@ class Field:
 
 
 class Node:
-    def __init__(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), actions=()):
+    def __init__(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), actions=(), description=""):
         self.ref = ref
         self.title = title
         self.kind = kind
@@ -86,6 +86,7 @@ class Node:
         self.diagnostics = diagnostics
         self.views = views
         self.actions = actions
+        self.description = description
         self._validate()
 
     def _validate(self):
@@ -94,12 +95,13 @@ class Node:
 
 
 class Link:
-    def __init__(self, label, relation, target, target_has_links=None, path=()):
+    def __init__(self, label, relation, target, target_has_links=None, path=(), description=""):
         self.label = label
         self.relation = relation
         self.target = target
         self.target_has_links = target_has_links
         self.path = tuple(path)
+        self.description = description
         self._validate()
 
     def _validate(self):
