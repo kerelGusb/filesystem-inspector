@@ -53,8 +53,8 @@ class UberblockArray(Struct):
         return [
             Child(
                 lambda key, address: self._get_uberblock(key),
-                f"uberblock{index}",
                 f"Uberblock {index}",
+                f"uberblock{index}",
                 "TODO: relation"
             )
             for index in range(128)

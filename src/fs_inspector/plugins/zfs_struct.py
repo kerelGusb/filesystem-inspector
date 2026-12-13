@@ -9,10 +9,10 @@ class Address:
         self.endian = endian
 
 class Child:
-    def __init__(self, getter, key, name, relation, hasLinks=None):
+    def __init__(self, getter, name, key, relation, hasLinks=None):
         self.getter = getter
-        self.key = key
         self.name = name
+        self.key = key
         self.relation = relation
         self.hasLinks = hasLinks
 

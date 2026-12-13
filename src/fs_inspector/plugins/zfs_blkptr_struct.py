@@ -3,7 +3,7 @@ from caterpillar.py import *
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_struct import Address, Child, Struct
-from fs_inspector.plugins.zfs_dnode_phys import decode_dnode_phys
+from fs_inspector.plugins.zfs_lz4_compression import decode_lz4_compressed_block
 
 @bitfield(order=Dynamic)
 class AsizeAndVdev:
@@ -66,7 +66,7 @@ class BDXLevelEtc:
 			Field("encrypted", self.encrypted, "", (source_ranges[2],)),
 			Field("level of indirection", self.level, "", (source_ranges[3],)),
 			Field("DMU object type", self.type, "", (source_ranges[4],)),
-			Field("checksum", self.checksum, "", (source_ranges[5],)),
+			Field("checksum function", self.checksum, "", (source_ranges[5],)),
 			Field("is embedded", self.embedded, "", (source_ranges[6],)),
 			Field("compress", self.compress, "", (source_ranges[7],)),
 			Field("physical size", self.psize, "", (source_ranges[8],)),
@@ -91,7 +91,7 @@ class Rewrite:
 		]		
 
 @struct(order=Dynamic)
-class VDev:
+class DVA:
 	word1: AsizeAndVdev
 	word2: OffsetAndGang
 
@@ -122,7 +122,7 @@ class VDev:
 
 @struct(order=Dynamic)
 class BlkPtr(Struct):
-	vdevs: VDev[3]
+	dvas: DVA[3]
 	props: BDXLevelEtc
 	rewrite: Rewrite
 	_: int64
@@ -132,12 +132,12 @@ class BlkPtr(Struct):
 	checksum: Int(256)
 
 	def _get_fields(self, source_id, offset, endian):
-		fields_vdev1 = self.vdevs[0].get_fields(source_id, offset, endian, "1")
-		fields_vdev2 = self.vdevs[1].get_fields(source_id, offset, endian, "2")
-		fields_vdev3 = self.vdevs[2].get_fields(source_id, offset, endian, "3")
+		fields_dva1 = self.dvas[0].get_fields(source_id, offset, endian, "1")
+		fields_dva2 = self.dvas[1].get_fields(source_id, offset + 16, endian, "2")
+		fields_dva3 = self.dvas[2].get_fields(source_id, offset + 32, endian, "3")
 		fields_props = self.props.get_fields(source_id, offset + 48, endian)
 		fields_rewrite = self.rewrite.get_fields(source_id, offset + 56, endian)
-		return tuple(fields_vdev1 + fields_vdev2 + fields_vdev3 + fields_props + fields_rewrite + [
+		return tuple(fields_dva1 + fields_dva2 + fields_dva3 + fields_props + fields_rewrite + [
 			Field("physical birth txg", self.physical_birth_txg, "", (SourceRange(source_id, offset + 72, 8),)),
 			Field("logical birth txg", self.logical_birth_txg, "", (SourceRange(source_id, offset + 80, 8),)),
 			Field("fill count", self.fill_count, "", (SourceRange(source_id, offset + 88, 8),)),
@@ -156,37 +156,39 @@ class BlkPtr(Struct):
 	def read_dnode(self, key, address):
 		# TODO: what's the real length?
 		data = address.input_set.read_at(address.source_id, address.offset, 512)
-		return decode_dnode_phys(data, address.endian)
+		#return decode_dnode_phys(data, address.endian)
+		#raise NotImplementedError
+		return decode_lz4_compressed_block(data)
 
 	def children(self):
 		return [
 			Child(
 				lambda key, address: self.read_dnode(key, address),
-				"vdev1",
-				"VDev1",
+				"DVA1",
+				"dva1",
 				"TODO: relation",
 			),
 			Child(
 				lambda key, address: self.read_dnode(key, address),
-				"vdev2",
-				"VDev2",
+				"DVA2",
+				"dva2",
 				"TODO: relation",
 			),
 			Child(
 				lambda key, address: self.read_dnode(key, address),
-				"vdev3",
-				"VDev3",
+				"DVA3",
+				"dva3",
 				"TODO: relation",
 			),
 		]
 
 	def get_child_address(self, key, address):
-		if key.startswith("vdev"):
-			index = int(key[len("vdev"):])
+		if key.startswith("dva"):
+			index = int(key[len("dva"):])
 			return Address(
 				address.input_set,
 				address.source_id,
-				self.vdevs[index-1].word2.offset * 512 + 4 * 1024 * 1024,
+				self.dvas[index-1].word2.offset * 512 + 4 * 1024 * 1024,
 				address.endian
 			)
 		raise NotImplementedError

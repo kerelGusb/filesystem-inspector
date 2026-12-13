@@ -1,13 +1,43 @@
 from caterpillar.py import *
-from caterpillar.types import *
 
 from fs_inspector.core.models import Link, NodeRef
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_struct import Address, Child, Struct
+#from fs_inspector.plugins.zfs_blkptr_struct import BlkPtr
 
 # TODO:
 DNODE_LENGTH = 512
+
+DN_OLD_MAX_BONUSLEN = 320
+SIZE_OF_BLKPTR = 216
+
+"""@struct
+class DNodeTailVar1:
+	dn_blkptr : BlkPtr[1 + DN_OLD_MAX_BONUSLEN // SIZE_OF_BLKPTR]
+
+@struct
+class DNodeTailVar2:
+	_dn_ignore1 : BlkPtr
+	dn_bonus    : uint8[DN_OLD_MAX_BONUSLEN]
+
+@struct
+class DNodeTailVar3:
+	_dn_ignore2 : BlkPtr
+	_dn_ignore3 : uint8[DN_OLD_MAX_BONUSLEN - SIZE_OF_BLKPTR]
+	dn_spill    : BlkPtr
+
+#@struct
+#class DNodeTailVar4:
+#	_dn_ignore4       : BlkPtr
+#	dn_bonus_flexible : uint8[]
+
+@union
+class DNodeTail:
+	variant1 : DNodeTailVar1
+	variant2 : DNodeTailVar2
+	variant3 : DNodeTailVar3
+#	variant4 : DNodeTailVar4"""
 
 @struct(order=Dynamic)
 class DNodePhys(Struct):
@@ -27,24 +57,25 @@ class DNodePhys(Struct):
 	dn_used           : uint64
 	dn_pad3           : uint64[4]
 	# TODO
+	#dn_tail           : DNodeTail
 
 	def _get_fields(self, source_id, offset, endian):
 		return (
-			Field("type", self.dn_type, "", (SourceRange(source_id, offset, 1),)),
-			Field("indirect block shift", self.dn_indblkshift, "", (SourceRange(source_id, offset + 1, 1),)),
-			Field("number of levels", self.dn_nlevels, "", (SourceRange(source_id, offset + 2, 1),)),
-			Field("length of block pointer", self.dn_nblkptr, "", (SourceRange(source_id, offset + 3, 1),)),
-			Field("bonus type", self.dn_bonustype, "", (SourceRange(source_id, offset + 4, 1),)),
-			Field("checksum", self.dn_checksum, "", (SourceRange(source_id, offset + 5, 1),)),
-			Field("compress", self.dn_compress, "", (SourceRange(source_id, offset + 6, 1),)),
-			Field("flags", self.dn_flags, "", (SourceRange(source_id, offset + 7, 1),)),
-			Field("data block size in 512b sectors", self.dn_datablkszsec, "", (SourceRange(source_id, offset + 8, 2),)),
-			Field("bonus length", self.dn_bonuslen, "", (SourceRange(source_id, offset + 10, 2),)),
-			Field("extra slots", self.dn_extra_slots, "", (SourceRange(source_id, offset + 12, 1),)),
-			Field("pad2", self.dn_pad2, "", (SourceRange(source_id, offset + 13, 3),)),
-			Field("largest allocated block id", self.dn_maxblkid, "", (SourceRange(source_id, offset + 16, 8),)),
-			Field("bytes (or sectors) of disk space", self.dn_used, "", (SourceRange(source_id, offset + 24, 8),)),
-			Field("pad3", self.dn_pad3, "", (SourceRange(source_id, offset + 32, 8),)),
+			Field("type", self.dn_type, "", ()),
+			Field("indirect block shift", self.dn_indblkshift, "", ()),
+			Field("number of levels", self.dn_nlevels, "", ()),
+			Field("length of block pointer", self.dn_nblkptr, "", ()),
+			Field("bonus type", self.dn_bonustype, "", ()),
+			Field("checksum function", self.dn_checksum, "", ()),
+			Field("compress", self.dn_compress, "", ()),
+			Field("flags", self.dn_flags, "", ()),
+			Field("data block size in 512b sectors", self.dn_datablkszsec, "", ()),
+			Field("bonus length", self.dn_bonuslen, "", ()),
+			Field("extra slots", self.dn_extra_slots, "", ()),
+			Field("pad2", self.dn_pad2, "", ()),
+			Field("largest allocated block id", self.dn_maxblkid, "", ()),
+			Field("bytes (or sectors) of disk space", self.dn_used, "", ()),
+			Field("pad3", self.dn_pad3, "", ()),
 		)
 
 	def _get_self_node(self, ref, address):
@@ -53,11 +84,11 @@ class DNodePhys(Struct):
 			"DNode",
 			"dnode",
 			self._get_fields(address.source_id, address.offset, address.endian),
-			(SourceRange(address.source_id, address.offset, DNODE_LENGTH),)
+			(),
 		)
 
 	def children(self):
-		return []
+		return [] # TODO
 
 def decode_dnode_phys(data, endian):
 	return unpack(DNodePhys, data, order=endian)

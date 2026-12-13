@@ -48,7 +48,7 @@ class UberblockStruct(Struct):
 
     def children(self):
         return [
-            Child(lambda key, address: self.rootbp, "block_pointer", "Block pointer", "TODO: relation")
+            Child(lambda key, address: self.rootbp, "Block pointer", "block_pointer", "TODO: relation")
         ]
 
     def get_child_address(self, key, address):
