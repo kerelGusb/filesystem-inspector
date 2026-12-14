@@ -19,23 +19,29 @@ class Child:
 class Struct:
     def get_node(self, ref, key, address):
         if key == "":
-            return self._get_self_node(ref, address)
+            return self.get_own_node(ref, address)
         key_split = key.split(":", maxsplit=1)
-        for child in self.children():
+        for child in self.get_children():
             if key_split[0] == child.key:
                 child_address = self.get_child_address(child.key, address)
                 return child.getter(child.key, child_address).get_node(ref, key_split[1], child_address)
-        raise NotImplementedError
+        raise ValueError(f"Key not found: {ref.key}")
 
     def list_links(self, ref, key, address):
         if key == "":
             return LinkPage(tuple([
                 Link(child.name, child.relation, NodeRef(ref.session_id, ref.context_id, f"{ref.key}{child.key}:"))
-                for child in self.children()
+                for child in self.get_children()
             ]))
         key_split = key.split(":", maxsplit=1)
-        for child in self.children():
+        for child in self.get_children():
             if key_split[0] == child.key:
                 child_address = self.get_child_address(child.key, address)
                 return child.getter(child.key, child_address).list_links(ref, key_split[1], child_address)
         raise ValueError(f"Key not found: {ref.key}")
+
+    def get_children(self):
+        return []
+
+    def get_child_address(self, key, address):
+        return address

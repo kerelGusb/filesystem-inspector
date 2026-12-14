@@ -2,7 +2,7 @@ from fs_inspector.core.models import Link, NodeRef
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_nvpairs import NVListDecoder
-from fs_inspector.plugins.zfs_uberblock import UberblockArray
+from fs_inspector.plugins.zfs_uberblock_array import UberblockArray
 from fs_inspector.plugins.zfs_struct import Address
 
 class NVPairs:

@@ -12,7 +12,7 @@ from fs_inspector.core.plugin_api import (
 )
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_vdev_label import VDevLabel
-from fs_inspector.plugins.zfs_uberblock import UberblockArray
+from fs_inspector.plugins.zfs_uberblock_array import UberblockArray
 
 CANDIDATE_ID = "vdev" # which one?
 CONTEXT_ID = "current"

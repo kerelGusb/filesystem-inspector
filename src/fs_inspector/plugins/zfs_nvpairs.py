@@ -23,7 +23,7 @@ class NVPair:
         self.n_elem = n_elem
         self.data = data
 
-    def _get_self_node(self, ref, source_id, offset):
+    def get_own_node(self, ref, source_id, offset):
         return Node(
             ref,
             self.name.value,
@@ -71,7 +71,7 @@ class NVPair:
 
     def get_node(self, ref, key, source_id, offset):
         if key == "":
-            return self._get_self_node(ref, source_id, offset)
+            return self.get_own_node(ref, source_id, offset)
         # assuming data is an nvlist for now
         return self.data.value.get_node(ref, key.split(":", maxsplit=1)[1], source_id, offset) # + self.data.offset)
 
@@ -133,7 +133,7 @@ class NVList:
         self.nvpairs = nvpairs
         self._size = size
 
-    def _get_self_node(self, ref, source_id, offset):
+    def get_own_node(self, ref, source_id, offset):
         return Node(
             ref,
             "Name/value list",
@@ -147,7 +147,7 @@ class NVList:
 
     def get_node(self, ref, key, source_id, offset):
         if key == "":
-            return self._get_self_node(ref, source_id, offset)
+            return self.get_own_node(ref, source_id, offset)
         key_split = key.split(":", maxsplit=1)
         index = int(key_split[0])
         nvpair = self.nvpairs[index]
