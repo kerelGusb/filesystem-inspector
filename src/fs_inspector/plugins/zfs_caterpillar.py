@@ -6,6 +6,7 @@ from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_blkptr_internals import BlockPointerDefault, BlockPointerEncrypted, BlockPointerEmbedded
 from fs_inspector.plugins.zfs_struct import Address, Child, Struct
+from fs_inspector.plugins.zfs_zap import decode_zap
 
 # TODO:
 DNODE_LENGTH = 512
@@ -17,6 +18,8 @@ ZIO_OBJSET_MAC_LEN = 32
 OBJSET_PHYS_SIZE_V2 = 2048
 OBJSET_PHYS_SIZE_V3 = 4096
 ZIL_HEADER_LENGTH = 192 # TODO: define the block poiter size and derive the zil header size from that
+
+SPACE_MAP_HISTOGRAM_SIZE = 32
 
 @union(order=Dynamic)
 class BlkPtr(Struct):
@@ -48,7 +51,7 @@ class BlkPtr(Struct):
         return Node(
             ref,
             "Block pointer",
-            "block_pointer",
+            "bp",
             self._get_fields(address.source_id, address.offset, address.endian),
             (SourceRange(address.source_id, address.offset, 128),),
         )
@@ -60,8 +63,8 @@ class BlkPtr(Struct):
 
     def _get_child_key(self, child_index):
         if self.default().props.level == 0:
-            return f"dva{child_index}objtype{self.default().props.type}"
-        return f"dva{child_index}indirect"
+            return f"dva{child_index}(objtype{self.default().props.type})"
+        return f"dva{child_index}(indirect)"
 
     def _decode_embedded(self):
         return decode_lz4_compressed_block(self.embedded()._get_payload())
@@ -206,13 +209,15 @@ class DNodePhys(Struct):
         )
 
     def _get_blkptr_by_key(self, key):
-        index = int(key[len("block_pointer"):])
+        index = int(key[len("bp"):])
         return self.dn_blkptr[index]
 
     def decode_bonus_data(self, endian):
         if self.dn_bonustype == 12:
             return decode_dsl_dir(self.dn_bonus, endian)
-        raise NotImplementedError
+        if self.dn_bonustype == 7:
+            return decode_space_map(self.dn_bonus, endian)
+        raise ValueError(f"Unsupported bonus type: {self.dn_bonustype}")
 
     def _get_bonus_child(self):
         if self.dn_bonuslen == 0:
@@ -231,7 +236,7 @@ class DNodePhys(Struct):
             Child(
                 lambda key, address: self._get_blkptr_by_key(key),
                 f"Block pointer #{index}",
-                f"block_pointer{index}",
+                f"bp{index}",
                 "TODO: relation",
             )
             for index in range(self.dn_nblkptr)
@@ -242,6 +247,31 @@ def decode_dnode_phys(data, endian):
     return unpack(DNodePhys, data, order=endian)
 
 @struct(order=Dynamic)
+class DNodeArray(Struct):
+    dnodes : DNodePhys[...]
+
+    def get_own_node(self, ref, address):
+        return Node(ref, "DNode array", "dnode_array", (), ())
+
+    def _get_child(self, key):
+        index = int(key[len("dnode"):])
+        return self.dnodes[index]
+
+    def get_children(self):
+        return [
+            Child(
+                lambda key, address: self._get_child(key),
+                f"DNode {index}",
+                f"dnode{index}",
+                "TODO: relation",
+            )
+            for index in range(len(self.dnodes))
+        ]
+
+def decode_dnode_array(data, endian):
+    return unpack(DNodeArray, data, order=endian)
+
+@struct(order=Dynamic)
 class IndirectBlock(Struct):
     block_pointers : BlkPtr[...]
 
@@ -249,7 +279,7 @@ class IndirectBlock(Struct):
         return Node(ref, "Indirect block", "indirect_block", (), ())
 
     def _get_child(self, key):
-        index = int(key[len("block_pointer"):])
+        index = int(key[len("bp"):])
         return self.block_pointers[index]
 
     def get_children(self):
@@ -257,7 +287,7 @@ class IndirectBlock(Struct):
             Child(
                 lambda key, address: self._get_child(key),
                 f"Block pointer {index}",
-                f"block_pointer{index}",
+                f"bp{index}",
                 "TODO: relation",
             )
             for index in range(len(self.block_pointers))
@@ -267,11 +297,32 @@ class IndirectBlock(Struct):
 def decode_indirect_block(data, endian):
     return unpack(IndirectBlock, data, order=endian)
 
+@struct(order=Dynamic)
+class ObjectArray(Struct):
+    object_numbers: uint64[...]
+
+    def _get_fields(self):
+        return tuple([
+            Field("object number", self.object_numbers[index], "", ())
+            for index in range(len(self.object_numbers))
+        ])
+
+    def get_own_node(self, ref, address):
+        return Node(
+            ref,
+            "Object array",
+            "object_array",
+            self._get_fields(),
+            (),
+        )
+
+def decode_object_array(data, endian):
+    return unpack(ObjectArray, data, order=endian)
+
 @struct(order = BigEndian) # the standard for LZ4 says little endian but ZFS uses big endian here
 class LZ4CompressedBlock(Struct):
     length: uint32
     data: Bytes(this.length)
-    #objtype_from_parent: Computed(parent.objtype)
 
     def _get_fields(self, source_id, offset):
         return (
@@ -296,37 +347,41 @@ class LZ4CompressedBlock(Struct):
         if objtype == 11:
             return decode_objset(decomp_data, endian)
         if objtype == 10:
-            return decode_dnode_phys(decomp_data, endian)
+            return decode_dnode_array(decomp_data, endian)
         if objtype == 196: # DMU_OTN_ZAP_METADATA
-            return decode_microzap(decomp_data, endian)
+            return decode_zap(decomp_data, endian)
+        if objtype == 2: # DMU_OT_OBJECT_ARRAY
+            return decode_object_array(decomp_data, endian)
+        if objtype == 8: # DMU_OT_SPACE_MAP
+            return decode_space_map(decomp_data, endian)
+        if objtype == 1: # DMU_OT_OBJECT_DIRECTORY
+            return decode_zap(decomp_data, endian)
         raise ValueError(f"Unsupported object type: {objtype}")
 
     def _decompress_indirect(self, endian):
         decomp_data = lz4.block.decompress(self.data, uncompressed_size=self.length*256)
         return decode_indirect_block(decomp_data, endian)
 
-    def _extract_objtype_from_key(self, parent_key):
-        if parent_key.startswith("dva"):
-            return int(parent_key[len("dva1objtype"):])
-        return int(parent_key[len("payloadobjtype"):])
-
     def get_children(self, ref, key):
         parent_key = ref.key[:len(ref.key)-len(key)].rsplit(":", maxsplit=2)[1]
-        if parent_key.endswith("indirect"):
+        if not parent_key.endswith(")"):
+            raise ValueError(f"Invalid key: {ref.key}")
+        tag = parent_key.split("(")[1][:-1]
+        if tag == "indirect":
             return [
                 Child(
                     lambda key, address: self._decompress_indirect(address.endian),
                     "Indirect block",
-                    "indirect_block",
+                    "indirect",
                     "TODO: relation"
                 ),
             ]
-        objtype = self._extract_objtype_from_key(parent_key)
+        objtype = int(tag[len("objtype"):])
         return [
             Child(
                 lambda key, address: self._decompress(address.endian, objtype),
                 "Decompressed data",
-                "decompressed_data",
+                "decomp",
                 "TODO: relation",
             ),
         ]
@@ -454,70 +509,3 @@ class ObjsetPhys(Struct):
 
 def decode_objset(data, endian):
     return unpack(ObjsetPhys, data, order=endian)
-
-@struct(order=Dynamic)
-class MicroZapEntry(Struct):
-    mze_value : uint64
-    mze_cd    : uint32
-    mze_pad   : uint16
-    mze_name  : String(50)
-
-    def _get_fields(self):
-        return (
-            Field("value", self.mze_value, "", ()),
-            Field("collision differentiator", self.mze_cd, "", ()),
-            Field("pad", self.mze_pad, "", ()),
-            Field("name", self.mze_name, "", ()),
-        )
-
-    def get_own_node(self, ref, address):
-        return Node(
-            ref,
-            "Micro ZAP object entry",
-            "mzapobjentry",
-            self._get_fields(),
-            ()
-        )
-
-@struct(order=Dynamic)
-class MicroZap(Struct):
-    mz_block_type : uint64
-    mz_salt       : uint64
-    mz_normflags  : uint64
-    mz_pad        : uint64[5]
-    mz_chunk      : MicroZapEntry[...]
-
-    def _get_fields(self):
-        return (
-            Field("block type", self.mz_block_type, "", ()),
-            Field("salt", self.mz_salt, "", ()),
-            Field("normflags", self.mz_normflags, "", ()),
-            Field("pad", self.mz_pad, "", ()),
-        )
-
-    def get_own_node(self, ref, address):
-        return Node(
-            ref,
-            "Micro ZAP object",
-            "mzapobj",
-            self._get_fields(),
-            ()
-        )
-
-    def _get_child(self, key):
-        index = int(key[len("entry"):])
-        return self.mz_chunk[index]
-
-    def get_children(self):
-        return [
-            Child(
-                lambda key, address: self._get_child(key),
-                f"Entry {index}",
-                f"entry{index}",
-                "TODO: relation",
-            )
-            for index in range(len(self.mz_chunk))
-        ]
-
-def decode_microzap(data, endian):
-    return unpack(MicroZap, data, order=endian)

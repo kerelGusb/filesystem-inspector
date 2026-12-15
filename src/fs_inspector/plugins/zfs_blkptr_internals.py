@@ -1,6 +1,6 @@
 from caterpillar.py import *
 import lz4.block
-    
+
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_struct import Address, Child, Struct
@@ -129,7 +129,7 @@ class BlkPtrPropsEmbedded:
             Field("compress", self.compress, "", (source_ranges[7],)),
             Field("physical size", self.psize, "", (source_ranges[8],)),
             Field("logical size", self.lsize, "", (source_ranges[9],)),
-        ]  
+        ]
 
 @bitfield(order=Dynamic)
 class BlkPtrProps2:
@@ -146,7 +146,7 @@ class BlkPtrProps2:
         source_range = self._get_source_range(source_id, offset, endian)
         return [
             Field("rewrite", self.rewrite, "", (source_range,))
-        ]       
+        ]
 
 @struct(order=Dynamic)
 class DVA:

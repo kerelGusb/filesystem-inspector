@@ -18,19 +18,25 @@ class UberblockArray(Struct):
         self._uberblocks = [None] * 128
         self._non_holes_indices = []
 
+    def _sort_uberblocks_by_txg(self, magic, endian):
+        res = []
+        for index in range(128):
+            data = self._input_set.read_at(self._source_id, self._offset + 1024 * index, 24)
+            if data[0:8] == magic:
+                txg = int.from_bytes(data[16:24], byteorder=endian)
+                #print(f"txg: {txg}")
+                res.append((index, txg))
+        return [t[0] for t in sorted(res, key=lambda t: t[1], reverse=True)]
+
     def check_magic(self):
         ub_magic = self._input_set.read_at(self._source_id, self._offset, 8)
         if ub_magic == MAGIC_BIG_ENDIAN:
             self._endian = "big"
-            for index in range(128):
-                if self._input_set.read_at(self._source_id, self._offset + 1024 * index, 8) == MAGIC_BIG_ENDIAN:
-                    self._non_holes_indices.append(index)
+            self._non_holes_indices = self._sort_uberblocks_by_txg(MAGIC_BIG_ENDIAN, "big")
             return True
         if ub_magic == MAGIC_LITTLE_ENDIAN:
             self._endian = "little"
-            for index in range(128):
-                if self._input_set.read_at(self._source_id, self._offset + 1024 * index, 8) == MAGIC_LITTLE_ENDIAN: #!= b"\x00\x00\x00\x00\x00\x00\x00\x00"
-                    self._non_holes_indices.append(index)
+            self._non_holes_indices = self._sort_uberblocks_by_txg(MAGIC_LITTLE_ENDIAN, "little")
             return True
         return False
 
@@ -68,7 +74,7 @@ class UberblockArray(Struct):
                 f"uberblock{index}",
                 "TODO: relation"
             )
-            for index in self._non_holes_indices #range(128)
+            for index in self._non_holes_indices
         ]
 
     def get_child_address(self, key, address):
