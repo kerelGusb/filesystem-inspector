@@ -1,12 +1,12 @@
 from caterpillar.py import *
 import lz4.block
-from datetime import datetime
 
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_blkptr_internals import BlockPointerDefault, BlockPointerEncrypted, BlockPointerEmbedded
 from fs_inspector.plugins.zfs_struct import Address, Child, Struct
 from fs_inspector.plugins.zfs_zap import decode_zap
+from fs_inspector.plugins.zfs_timestamp_display_format import display_timestamp
 
 # TODO:
 DNODE_LENGTH = 512
@@ -75,7 +75,7 @@ class BlkPtr(Struct):
                 Child(
                     lambda key, address: self._decode_embedded(),
                     "Payload",
-                    f"payloadobjtype{self.embedded().props.type}",
+                    f"payload(objtype{self.embedded().props.type})",
                     "TODO: relation",
                 ),
             ]
@@ -126,7 +126,7 @@ class DslDirPhys(Struct):
 
     def _get_fields(self, source_id, offset, endian):
         return (
-            Field("creation time", datetime.utcfromtimestamp(self.dd_creation_time).strftime('%Y-%m-%d %H:%M:%S'), "", ()),
+            Field("creation time", display_timestamp(self.dd_creation_time), "", ()),
             Field("head dataset object", self.dd_head_dataset_obj, "", ()),
             Field("parent object", self.dd_parent_obj, "", ()),
             Field("origin object", self.dd_origin_obj, "", ()),
@@ -155,6 +155,21 @@ class DslDirPhys(Struct):
 
 def decode_dsl_dir(data, endian):
     return unpack(DslDirPhys, data, order=endian)
+
+@struct
+class UnknownType(Struct):
+    data : Bytes(...)
+
+    def _get_fields(self):
+        return (
+            Field("raw data", self.data.hex(" ", 8), "", ()),
+        )
+
+    def get_own_node(self, ref, address):
+        return Node(ref, "Unknown type", "unknown", self._get_fields(), ())
+
+def decode_unknown_type(data):
+    return unpack(UnknownType, data)
 
 @struct(order=Dynamic)
 class DNodePhys(Struct):
@@ -215,9 +230,10 @@ class DNodePhys(Struct):
     def decode_bonus_data(self, endian):
         if self.dn_bonustype == 12:
             return decode_dsl_dir(self.dn_bonus, endian)
-        if self.dn_bonustype == 7:
-            return decode_space_map(self.dn_bonus, endian)
-        raise ValueError(f"Unsupported bonus type: {self.dn_bonustype}")
+        if self.dn_bonustype == 16:
+            return decode_dsl_dataset(self.dn_bonus, endian)
+        return decode_unknown_type(self.dn_bonus)
+        #raise ValueError(f"Unsupported bonus type: {self.dn_bonustype}")
 
     def _get_bonus_child(self):
         if self.dn_bonuslen == 0:
@@ -261,11 +277,23 @@ class DNodeArray(Struct):
         return [
             Child(
                 lambda key, address: self._get_child(key),
-                f"DNode {index}",
+                f"DNode {index} (type {self.dnodes[index].dn_type})",
                 f"dnode{index}",
                 "TODO: relation",
             )
             for index in range(len(self.dnodes))
+        ]
+
+    def get_visible_children(self):
+        return [
+            Child(
+                lambda key, address: self._get_child(key),
+                f"DNode {index} (type {self.dnodes[index].dn_type})",
+                f"dnode{index}",
+                "TODO: relation",
+            )
+            for index in range(len(self.dnodes))
+            if self.dnodes[index].dn_type != 0
         ]
 
 def decode_dnode_array(data, endian):
@@ -319,6 +347,77 @@ class ObjectArray(Struct):
 def decode_object_array(data, endian):
     return unpack(ObjectArray, data, order=endian)
 
+@struct(order=Dynamic)
+class DslDatasetPhys(Struct):
+    ds_dir_obj            : uint64
+    ds_prev_snap_obj      : uint64
+    ds_prev_snap_txg      : uint64
+    ds_next_snap_obj      : uint64
+    ds_snapnames_zapobj   : uint64
+    ds_num_children       : uint64
+    ds_creation_time      : uint64
+    ds_creation_txg       : uint64
+    ds_deadlist_obj       : uint64
+    ds_referenced_bytes   : uint64
+    ds_compressed_bytes   : uint64
+    ds_uncompressed_bytes : uint64
+    ds_unique_bytes       : uint64
+    ds_fsid_guid          : uint64
+    ds_guid               : uint64
+    ds_flags              : uint64
+    ds_bp                 : BlkPtr
+    ds_next_clones_obj    : uint64
+    ds_props_obj          : uint64
+    ds_userrefs_obj       : uint64
+    ds_pad                : uint64[5]
+
+    def _get_fields(self, source_id, offset, endian):
+        return (
+            Field("dir obj", self.ds_dir_obj, "", ()),
+            Field("prev snap obj", self.ds_prev_snap_obj, "", ()),
+            Field("prev snap txg", self.ds_prev_snap_txg, "", ()),
+            Field("next snap obj", self.ds_next_snap_obj, "", ()),
+            Field("snapnames zapobj", self.ds_snapnames_zapobj, "", ()),
+            Field("num children", self.ds_num_children, "", ()),
+            Field("creation time", display_timestamp(self.ds_creation_time), "", ()),
+            Field("creation txg", self.ds_creation_txg, "", ()),
+            Field("deadlist obj", self.ds_deadlist_obj, "", ()),
+            Field("referenced bytes", self.ds_referenced_bytes, "", ()),
+            Field("compressed bytes", self.ds_compressed_bytes, "", ()),
+            Field("uncompressed bytes", self.ds_uncompressed_bytes, "", ()),
+            Field("unique bytes", self.ds_unique_bytes, "", ()),
+            Field("fsid guid", self.ds_fsid_guid, "", ()),
+            Field("guid", self.ds_guid, "", ()),
+            Field("flags", self.ds_flags, "", ()),
+            Field("block pointer", self.ds_bp, "", ()),
+            Field("next clones obj", self.ds_next_clones_obj, "", ()),
+            Field("props obj", self.ds_props_obj, "", ()),
+            Field("userrefs obj", self.ds_userrefs_obj, "", ()),
+            Field("pad", self.ds_pad, "", ()),
+        )
+
+    def get_own_node(self, ref, address):
+        return Node(
+            ref,
+            "DSL dataset",
+            "dsl_dataset",
+            self._get_fields(address.source_id, address.offset, address.endian),
+            (),
+        )
+
+    def get_children(self):
+        return [
+            Child(
+                lambda key, address: self.ds_bp,
+                "Block pointer",
+                "bp",
+                "TODO: relation",
+            ),
+        ]
+
+def decode_dsl_dataset(data, endian):
+    return unpack(DslDatasetPhys, data, order=endian)
+
 @struct(order = BigEndian) # the standard for LZ4 says little endian but ZFS uses big endian here
 class LZ4CompressedBlock(Struct):
     length: uint32
@@ -344,19 +443,34 @@ class LZ4CompressedBlock(Struct):
         # maximum achievable compression ratio for LZ4 is about 250, so self.length*256 should be enough
         # TODO: is there a better upper bound?
         decomp_data = lz4.block.decompress(self.data, uncompressed_size=self.length*256)
-        if objtype == 11:
-            return decode_objset(decomp_data, endian)
-        if objtype == 10:
-            return decode_dnode_array(decomp_data, endian)
-        if objtype == 196: # DMU_OTN_ZAP_METADATA
+        if objtype == 1: # DMU_OT_OBJECT_DIRECTORY
             return decode_zap(decomp_data, endian)
         if objtype == 2: # DMU_OT_OBJECT_ARRAY
             return decode_object_array(decomp_data, endian)
-        if objtype == 8: # DMU_OT_SPACE_MAP
-            return decode_space_map(decomp_data, endian)
-        if objtype == 1: # DMU_OT_OBJECT_DIRECTORY
+        if objtype == 10:
+            return decode_dnode_array(decomp_data, endian)
+        if objtype == 11:
+            return decode_objset(decomp_data, endian)
+        if objtype == 12:
+            return decode_dsl_dir(decomp_data, endian)
+        if objtype == 13: # DMU_OT_DSL_DIR_CHILD_MAP
             return decode_zap(decomp_data, endian)
-        raise ValueError(f"Unsupported object type: {objtype}")
+        if objtype == 14: # DMU_OT_DSL_DS_SNAP_MAP
+            return decode_zap(decomp_data, endian)
+        if objtype == 15: # DMU_OT_DSL_PROPS
+            return decode_zap(decomp_data, endian)
+        if objtype == 16: # DMU_OT_DSL_DATASET
+            return decode_dsl_dataset(decomp_data, endian)
+        if objtype == 37: # DMU_OT_NEXT_CLONES
+            return decode_zap(decomp_data, endian)
+        if objtype == 50: # DMU_OT_DEADLIST
+            return decode_zap(decomp_data, endian)
+        if objtype == 52: # DMU_OT_DSL_CLONES
+            return decode_zap(decomp_data, endian)
+        if objtype == 196: # DMU_OTN_ZAP_METADATA
+            return decode_zap(decomp_data, endian)
+        #raise ValueError(f"Unsupported object type: {objtype}")
+        return decode_unknown_type(decomp_data)
 
     def _decompress_indirect(self, endian):
         decomp_data = lz4.block.decompress(self.data, uncompressed_size=self.length*256)
@@ -365,7 +479,7 @@ class LZ4CompressedBlock(Struct):
     def get_children(self, ref, key):
         parent_key = ref.key[:len(ref.key)-len(key)].rsplit(":", maxsplit=2)[1]
         if not parent_key.endswith(")"):
-            raise ValueError(f"Invalid key: {ref.key}")
+            raise NotImplementedError(f"Invalid key (no objtype): {ref.key}")
         tag = parent_key.split("(")[1][:-1]
         if tag == "indirect":
             return [

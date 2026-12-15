@@ -1,5 +1,3 @@
-from datetime import datetime
-
 from fs_inspector.core.models import Link, NodeRef
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.core.models import Field, Node, SourceRange

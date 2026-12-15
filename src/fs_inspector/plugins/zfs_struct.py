@@ -31,7 +31,7 @@ class Struct:
             if child_key == remove_tags(child.key):
                 child_address = self.get_child_address(child.key, address)
                 return child.getter(child.key, child_address).get_node(ref, key_split[1], child_address)
-        raise ValueError(f"Key not found: {ref.key}")
+        raise NotImplementedError(f"Key not found: {ref.key}")
 
     def list_links(self, ref, key, address):
         if key == "":
@@ -45,7 +45,7 @@ class Struct:
             if child_key == remove_tags(child.key):
                 child_address = self.get_child_address(child.key, address)
                 return child.getter(child.key, child_address).list_links(ref, key_split[1], child_address)
-        raise ValueError(f"Key not found: {ref.key}")
+        raise NotImplementedError(f"Key not found: {ref.key}")
 
     def get_children(self):
         return []
