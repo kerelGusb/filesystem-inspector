@@ -3,6 +3,21 @@ def _nonempty(value, name):
         raise ValueError(f"{name} must be a nonempty string")
 
 
+class Diagnostic:
+    def __init__(self, code, message, severity="warning", ranges=()):
+        _nonempty(code, "diagnostic code")
+        _nonempty(message, "diagnostic message")
+        if severity not in ("info", "warning", "error"):
+            raise ValueError("Invalid diagnostic severity")
+        self.code = code
+        self.message = message
+        self.severity = severity
+        self.ranges = tuple(ranges)
+
+    def __str__(self):
+        return self.message
+
+
 class SourceRange:
     def __init__(self, source_id, offset, length):
         self.source_id = source_id

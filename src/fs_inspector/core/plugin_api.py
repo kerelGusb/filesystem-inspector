@@ -23,13 +23,14 @@ class PluginDescriptor:
 
 
 class ProbeLimits:
-    def __init__(self, max_read_bytes=64 * 1024, max_candidates=16):
+    def __init__(self, max_read_bytes=64 * 1024, max_candidates=16, max_sources=16):
         self.max_read_bytes = max_read_bytes
         self.max_candidates = max_candidates
+        self.max_sources = max_sources
         self._validate()
 
     def _validate(self):
-        for name in ("max_read_bytes", "max_candidates"):
+        for name in ("max_read_bytes", "max_candidates", "max_sources"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
@@ -67,6 +68,14 @@ class LinkPage:
 
 
 class FilesystemSession:
+    diagnostics = ()
+
+    def describe_sources(self):
+        return ()
+
+    def get_locations(self, ref, field_index=None):
+        return ()
+
     capabilities = frozenset()
     default_context_id = None
 

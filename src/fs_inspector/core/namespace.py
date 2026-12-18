@@ -9,16 +9,19 @@ def ref_key(ref):
 
 
 class NamespaceEntry:
-    def __init__(self, ref, name, kind, structure, directory_ref=None):
+    def __init__(self, ref, name, kind, structure, directory_ref=None, scope_kind=None):
         if kind not in ("directory", "file", "symlink", "special") or not isinstance(name, str) or not name:
             raise ValueError("Invalid namespace entry name or kind")
         if structure.target.session_id != ref.session_id:
             raise ValueError("Namespace and metadata must belong to the same session")
+        if scope_kind is not None and (scope_kind not in ("subvolume", "snapshot") or kind != "directory"):
+            raise ValueError("Namespace scope must describe a subvolume or snapshot directory")
         self.ref = ref
         self.name = name
         self.kind = kind
         self.structure = structure
         self.directory_ref = directory_ref
+        self.scope_kind = scope_kind
 
 
 class NamespacePage:

@@ -24,6 +24,13 @@ class ByteView:
         self.diagnostics = diagnostics
 
 
+class PhysicalLocation:
+    def __init__(self, label, ranges=(), status="Not verified"):
+        self.label = label
+        self.ranges = tuple(ranges)
+        self.status = status
+
+
 class DataSpan:
     def __init__(self, view_id, offset, length):
         _nonempty(view_id, "view id")
@@ -48,10 +55,11 @@ class ByteMapping:
 
 
 class ViewRead:
-    def __init__(self, segments=(), mappings=(), diagnostics=()):
+    def __init__(self, segments=(), mappings=(), diagnostics=(), validation=()):
         for span, data in segments:
             if len(data) != span.length:
                 raise ValueError("View segment length does not match")
         self.segments = segments
         self.mappings = mappings
         self.diagnostics = diagnostics
+        self.validation = tuple(validation)
