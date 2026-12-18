@@ -1,65 +1,114 @@
 import base64
 import json
 import stat
+import io
 from collections import OrderedDict
 from uuid import uuid4
 
 from dissect.btrfs.c_btrfs import c_btrfs
 from dissect.btrfs.exceptions import Error as BtrfsError
 
-from fs_inspector.core.models import Context, Field, Link, Node, NodeRef, SourceRange
+from fs_inspector.core.models import Context, Diagnostic, Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
-from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
+from fs_inspector.core.sources import SourceInfo, SourceRequirement
+from fs_inspector.core.byte_views import PhysicalLocation
+from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeLimits, ProbeResult
+from fs_inspector.plugins.btrfs_descriptions import checksum, records
 from fs_inspector.plugins.btrfs_backend import BtrfsBackend, HEADER_SIZE, SUPER_OFFSET, SUPER_SIZE, read_super
-from fs_inspector.plugins.btrfs_views import BtrfsFileView
+from fs_inspector.plugins.btrfs_views import BtrfsFileView, BtrfsExtentView
 from fs_inspector.plugins.btrfs_labels import ITEM_TYPES, TREE_NAMES, TREE_DESCRIPTIONS, chunk_label, chunk_description, key_label, key_description, key_meanings
 
 
 class BtrfsPlugin(FilesystemPlugin):
-    descriptor = PluginDescriptor("btrfs", "btrfs", "0.1.0", 2, frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts", "namespace")))
+    descriptor = PluginDescriptor("btrfs", "btrfs", "0.2.0", 2, frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts", "namespace", "multiple_sources", "partial_read", "data_validation", "compressed_views", "physical_locations")))
 
     def probe(self, input_set, limits):
-        source_id = input_set.source_ids[0]
-        if limits.max_read_bytes < SUPER_SIZE or input_set.size_of(source_id) < SUPER_OFFSET + SUPER_SIZE:
-            return ProbeResult()
-        signature = input_set.read_at(source_id, SUPER_OFFSET, SUPER_SIZE)
-        if signature[64:72] != b"_BHRfS_M":
-            return ProbeResult()
-        try:
-            sb, _ = read_super(input_set, source_id, raw=signature)
-        except (ValueError, EOFError, BtrfsError) as exc:
-            return ProbeResult((ProbeCandidate("primary", "btrfs", "unsupported", (str(exc),)),))
-        missing = sb.num_devices != 1
-        return ProbeResult((ProbeCandidate("primary", "btrfs", "needs_sources" if missing else "supported",
-                                          (f"Filesystem expects {sb.num_devices} devices; B1 can show superblock metadata only",) if missing else (),
-                                          (source_id,), sb.fsid.hex(),
-                                          open_modes=("metadata_only",) if missing else ("normal",)),))
+        if len(input_set.source_ids) > limits.max_sources:
+            return ProbeResult(diagnostics=("Source count exceeds the probe limit",))
+        groups = {}
+        candidates = []
+        remaining = limits.max_read_bytes
+        for source_id in input_set.source_ids:
+            if remaining < SUPER_SIZE:
+                break
+            if input_set.size_of(source_id) < SUPER_OFFSET + SUPER_SIZE:
+                continue
+            signature = input_set.read_at(source_id, SUPER_OFFSET, SUPER_SIZE)
+            remaining -= SUPER_SIZE
+            if signature[64:72] != b"_BHRfS_M":
+                continue
+            try:
+                sb, _ = read_super(input_set, source_id, raw=signature)
+            except (ValueError, EOFError, BtrfsError) as exc:
+                candidates.append(ProbeCandidate(source_id, "btrfs", "unsupported", (str(exc),), (source_id,), open_modes=()))
+                continue
+            groups.setdefault(sb.fsid.hex(), []).append((source_id, sb))
+        for fsid, devices in groups.items():
+            sb = max((item[1] for item in devices), key=lambda item: item.generation)
+            source_ids = tuple(item[0] for item in devices)
+            id = "primary" if len(groups) == 1 else f"fsid:{fsid}"
+            if len({item[1].dev_item.devid for item in devices}) != len(devices) or len({bytes(item[1].dev_item.uuid) for item in devices}) != len(devices):
+                candidates.append(ProbeCandidate(id, "btrfs", "unsupported", ("Duplicate btrfs device ID or device UUID",), source_ids, fsid, open_modes=()))
+                continue
+            missing = sb.num_devices - len(devices)
+            if missing < 0:
+                candidates.append(ProbeCandidate(id, "btrfs", "unsupported", ("Too many devices for this filesystem",), source_ids, fsid, open_modes=()))
+                continue
+            profiles = []
+            chunks = io.BytesIO(bytes(sb.sys_chunk_array[:sb.sys_chunk_array_size]))
+            while chunks.tell() < sb.sys_chunk_array_size:
+                c_btrfs.btrfs_disk_key(chunks)
+                profiles.append(int(c_btrfs.btrfs_chunk(chunks).type) & ~7)
+            modes = ("degraded", "metadata_only") if 0x10 in profiles else ("metadata_only", "degraded")
+            label = sb.label.rstrip(b"\0").decode("utf-8", "backslashreplace") or fsid[:8]
+            label = f"{label} ({fsid[:8]})"
+            diagnostics = (f"Incomplete sources: {len(devices)} of {sb.num_devices} devices supplied",) if missing else ()
+            required = (SourceRequirement("missing-devices", "device_count", f"{missing} missing device(s)"),) if missing else ()
+            if any(profile not in (0, 0x10, 0x20) for profile in profiles):
+                candidates.append(ProbeCandidate(id, f"btrfs {label}", "partial", diagnostics + ("Unsupported system chunk profile: metadata-only inspection is available",),
+                                                 source_ids, fsid, required, ("metadata_only",)))
+                continue
+            candidates.append(ProbeCandidate(id, f"btrfs {label}", "needs_sources" if missing else "supported", diagnostics,
+                                             source_ids, fsid, required, modes if missing else ("normal", "metadata_only")))
+        return ProbeResult(tuple(candidates[:limits.max_candidates]))
 
     def open(self, input_set, candidate_id, options):
-        if candidate_id != "primary" or set(options) - {"mode"}:
+        if set(options) - {"mode"}:
             raise ValueError("Unknown btrfs candidate or opening options")
+        supers = [read_super(input_set, id)[0] for id in input_set.source_ids]
+        if len({sb.fsid for sb in supers}) != 1 or candidate_id not in ("primary", f"fsid:{supers[0].fsid.hex()}"):
+            raise ValueError("Choose devices from one btrfs filesystem")
         mode = options.get("mode", "normal")
-        if mode not in ("normal", "metadata_only"):
+        if mode not in ("normal", "metadata_only", "degraded"):
             raise ValueError("Unsupported btrfs opening mode")
         sb, _ = read_super(input_set, input_set.source_ids[0])
-        if mode == "normal" and sb.num_devices != 1:
-            raise ValueError("B1 supports one-device btrfs filesystems only")
+        if mode == "normal" and sb.num_devices != len(input_set.source_ids):
+            raise ValueError("Incomplete sources: choose degraded or metadata-only mode")
         try:
-            return BtrfsSession(input_set, input_set.source_ids[0], mode == "metadata_only")
+            session = BtrfsSession(input_set, input_set.source_ids[0], mode == "metadata_only")
+            if mode == "metadata_only":
+                result = self.probe(input_set, ProbeLimits())
+                for candidate in result.candidates:
+                    for message in candidate.diagnostics:
+                        if "Unsupported" in str(message):
+                            session.diagnostics += (Diagnostic("unsupported_profile", str(message)),)
+            return session
         except BtrfsError as exc:
             raise ValueError(f"Cannot decode btrfs metadata: {exc}") from exc
 
 
 class BtrfsSession(FilesystemSession):
-    capabilities = frozenset(("contexts", "byte_views", "metadata_validation", "snapshot_counterparts", "namespace"))
+    capabilities = BtrfsPlugin.descriptor.capabilities
 
     def __init__(self, sources, source_id, metadata_only=False):
         self.backend = BtrfsBackend(sources, source_id, metadata_only)
         self.id = uuid4().hex
         self.closed = False
         self.metadata_only = metadata_only
+        self.required_sources = tuple(self.backend.required_sources)
+        self.diagnostics = tuple(self.backend.diagnostics)
         if metadata_only:
-            self.capabilities = frozenset(("contexts", "metadata_validation"))
+            self.capabilities = frozenset(("contexts", "metadata_validation", "multiple_sources"))
         self.file_views = OrderedDict()
         self.root_items = {}
         self._tree_paths = {}
@@ -87,6 +136,11 @@ class BtrfsSession(FilesystemSession):
         self.begin()
         return tuple(self._contexts)
 
+    def describe_sources(self):
+        return tuple(SourceInfo(source_id, self.backend.sources.info(source_id).label, self.backend.sources.size_of(source_id),
+                                f"Device {id}; UUID {bytes(self.backend.supers[id].dev_item.uuid).hex()}; generation {self.backend.supers[id].generation}")
+                     for id, source_id in self.backend.device_sources.items())
+
     def ref(self, context, key):
         return NodeRef(self.id, context, key)
 
@@ -99,7 +153,7 @@ class BtrfsSession(FilesystemSession):
         if ref.session_id != self.id:
             raise KeyError("Foreign btrfs reference")
         parts = ref.key.split(":")
-        counts = {"super": 1, "tree": 1, "block": 1, "pointer": 2, "item": 2, "inode": 2, "dirent": 4, "extent": 3, "data": 3}
+        counts = {"super": 1, "superdev": 2, "tree": 1, "block": 1, "pointer": 2, "item": 2, "inode": 2, "dirent": 4, "extent": 3, "data": 3}
         if parts[0] not in counts or len(parts) != counts[parts[0]] + 1:
             raise KeyError("Invalid btrfs node key")
         values = []
@@ -107,7 +161,7 @@ class BtrfsSession(FilesystemSession):
             if not value.isascii() or not value.isdecimal() or len(value) > 20 or str(int(value)) != value or int(value) >= 1 << 64:
                 raise KeyError("Invalid btrfs node address")
             values.append(int(value))
-        if self.metadata_only and parts[0] != "super":
+        if self.metadata_only and parts[0] not in ("super", "superdev"):
             raise KeyError("Structure is unavailable without all devices")
         return parts[0], values
 
@@ -115,7 +169,8 @@ class BtrfsSession(FilesystemSession):
         self.begin()
         self.check_context(context_id)
         if context_id == "filesystem":
-            return (self.ref(context_id, f"super:{SUPER_OFFSET}"),)
+            return (self.ref(context_id, f"super:{SUPER_OFFSET}"),) + tuple(
+                self.ref(context_id, f"superdev:{id}:{SUPER_OFFSET}") for id in self.backend.supers if id != self.backend.primary)
         root = int(context_id.split(":")[1])
         return (self.ref(context_id, f"inode:{root}:{self.root_items[root].root_dirid}"),
                 self.ref(context_id, f"tree:{root}"))
@@ -127,9 +182,13 @@ class BtrfsSession(FilesystemSession):
     def namespace_inode(self, root, number, name, entry_ref=None):
         ref = self.ref(f"root:{root}", f"inode:{root}:{number}")
         location, inode = self.inode(root, number)
-        path = self.record_path(root, location) + [ref]
+        path = self.record_path(root, location)
         kind = "directory" if stat.S_ISDIR(inode.mode) else "symlink" if stat.S_ISLNK(inode.mode) else "file" if stat.S_ISREG(inode.mode) else "special"
-        return NamespaceEntry(entry_ref or ref, name, kind, Link(name, "metadata", ref, True, path), ref if kind == "directory" else None)
+        scope_kind = self.namespace_scope_kind(root) if kind == "directory" and number == self.root_items[root].root_dirid else None
+        return NamespaceEntry(entry_ref or ref, name, kind, Link(name, "metadata", path[-1], False, path), ref if kind == "directory" else None, scope_kind)
+
+    def namespace_scope_kind(self, root):
+        return "snapshot" if self.root_items[root].parent_uuid != bytes(16) else "subvolume"
 
     def namespace_roots(self):
         self.begin()
@@ -168,9 +227,7 @@ class BtrfsSession(FilesystemSession):
                 target_root = entry.location.objectid
                 if target_root not in self.root_items:
                     continue
-                path = self.record_path(parent_root, loc) + [link.target]
-                directory_ref = self.ref(f"root:{target_root}", f"inode:{target_root}:{self.root_items[target_root].root_dirid}")
-                entries.append(NamespaceEntry(link.target, link.label, "directory", Link(link.label, "metadata", link.target, True, path), directory_ref))
+                entries.append(self.namespace_inode(target_root, self.root_items[target_root].root_dirid, link.label, link.target))
             elif entry.location.type == 1:
                 entries.append(self.namespace_inode(parent_root, entry.location.objectid, link.label, link.target))
         return NamespacePage(entries, page.next_cursor)
@@ -182,14 +239,17 @@ class BtrfsSession(FilesystemSession):
             return (ref,)
         if kind in ("inode", "extent", "data"):
             root, number = args[:2]
-            return (self.ref(f"root:{root}", f"inode:{root}:{number}"),)
+            return (self.inode_item(root, number),)
         if kind == "item":
             loc = self.record_location(ref, *args)
+            if loc.tree_id in self.root_items and loc.item.key.type == 84:
+                return tuple(self.inode_item(*target) for _, entry, _ in self.backend.directory_records(loc.data)
+                             if (target := self.entry_target(loc.tree_id, entry)))
             if loc.tree_id in self.root_items and loc.item.key.type == 96:
                 return tuple(self.ref(ref.context_id, f"dirent:{loc.tree_id}:{loc.item.key.objectid}:{loc.item.key.offset}:{index}")
                              for index, record in enumerate(self.backend.directory_records(loc.data)))
             if loc.tree_id in self.root_items and loc.item.key.type in (1, 12, 13, 24, 84, 96, 108):
-                return (self.ref(f"root:{loc.tree_id}", f"inode:{loc.tree_id}:{loc.item.key.objectid}"),)
+                return (self.inode_item(loc.tree_id, loc.item.key.objectid),)
         if kind in ("tree", "block") and ref.context_id.startswith("root:"):
             root = int(ref.context_id.split(":")[1])
             logical = self.backend.tree(args[0]).root_offset if kind == "tree" else args[0]
@@ -200,13 +260,13 @@ class BtrfsSession(FilesystemSession):
                     loc = self.backend.item_at(logical, index, root)
                     if loc.item.key.type in (1, 12, 13, 24, 84, 96, 108) and loc.item.key.objectid >= 256 and loc.item.key.objectid not in numbers:
                         numbers.append(loc.item.key.objectid)
-                return tuple(self.ref(ref.context_id, f"inode:{root}:{number}") for number in numbers[:64])
+                return tuple(self.inode_item(root, number) for number in numbers[:64])
         return ()
 
     def node(self, ref, title, kind, fields=(), ranges=(), diagnostics=(), views=(), identity=None, actions=(), description=""):
         if identity is not None:
             try:
-                actions = self.counterparts(ref, *identity)
+                actions += self.counterparts(ref, *identity)
             except (KeyError, ValueError, EOFError, BtrfsError) as exc:
                 diagnostics += (f"Snapshot counterpart lookup unavailable: {exc}",)
         return Node(ref, title, f"btrfs.{kind}", fields, ranges, diagnostics, views, actions, description)
@@ -353,19 +413,17 @@ class BtrfsSession(FilesystemSession):
                 target_offset = target.item.key.offset
                 _, after = self.extent(other, number, target_offset)
                 if before.type == after.type == 1 and before.disk_bytenr and after.disk_bytenr:
-                    same = before.disk_bytenr + before.offset == after.disk_bytenr + after.offset + offset - target_offset
+                    if before.compression or after.compression:
+                        same = (before.compression == after.compression and before.disk_bytenr == after.disk_bytenr
+                                and before.disk_num_bytes == after.disk_num_bytes and before.offset == after.offset + offset - target_offset)
+                    else:
+                        same = before.disk_bytenr + before.offset == after.disk_bytenr + after.offset + offset - target_offset
                     state = "shared data range" if same else "different data ranges"
                 elif kind == "data" and (before.type == 2 or after.type == 2 or (before.type != 0 and not before.disk_bytenr) or (after.type != 0 and not after.disk_bytenr)):
                     continue
             path = self.record_path(other, target)
-            if kind == "inode":
-                path.append(self.ref(f"root:{other}", f"inode:{other}:{number}"))
-            elif kind == "dirent":
-                path.append(self.ref(f"root:{other}", f"dirent:{other}:{number}:{offset}:{record}"))
-            elif kind in ("extent", "data"):
-                path.append(self.ref(f"root:{other}", f"extent:{other}:{number}:{target.item.key.offset}"))
-                if kind == "data":
-                    path.append(self.ref(f"root:{other}", f"data:{other}:{number}:{target.item.key.offset}"))
+            if kind == "data":
+                path.append(self.ref(f"root:{other}", f"data:{other}:{number}:{target.item.key.offset}"))
             label = f"{self.tree_title(other)} - {state}"
             if target.item.key.offset != offset:
                 label += f"; extent containing file byte 0x{offset:X}"
@@ -418,13 +476,38 @@ class BtrfsSession(FilesystemSession):
 
     def key_fields(self, key, logical, leaf, tree_id=None):
         fields = self.backend.fields(key, logical, leaf)
-        meanings = key_meanings(key.type)
+        meanings = key_meanings(key.type, key.objectid)
         if tree_id == 1 and key.type == 12:
             meanings["objectid"] = "Object named in the root-tree directory; this may refer to a tree root"
         for field in fields:
             field.description = meanings[field.name]
             field.name = "key." + field.name
         return (Field("Record type", ITEM_TYPES.get(key.type, f"Unknown type {key.type}"), self.record_title(key, tree_id=tree_id, detailed=True)),) + fields
+
+    def entry_fields(self, loc, at, entry):
+        logical = loc.logical + at
+        b = self.backend
+        fields = b.fields(entry.location, logical, loc.leaf)
+        fields += b.fields(entry, logical, loc.leaf, names=("transid", "data_len", "name_len", "type"))
+        fields += (Field("name", entry.name.decode("utf-8", "backslashreplace"), "Name stored in the parent directory. Invalid UTF-8 bytes appear as escape sequences.", ranges=b.ranges(logical + 30, entry.name_len, loc.leaf)),)
+        for field in fields[:3]:
+            field.name = "location." + field.name
+        return fields
+
+    def entry_target(self, root, entry):
+        number = entry.location.objectid
+        if entry.location.type == 132 and number in self.root_items:
+            return number, self.root_items[number].root_dirid
+        if entry.location.type == 1 and root in self.root_items:
+            return root, number
+
+    def inode_item(self, root, number):
+        loc = self.backend.find(root, number, 1)
+        return self.ref(f"root:{root}", f"item:{loc.leaf}:{loc.index}")
+
+    def inode_action(self, root, number):
+        path = self.record_path(root, self.backend.find(root, number, 1))
+        return Link(f"Go to inode {number}", "inode", path[-1], False, path)
 
     def inode(self, root, number):
         loc = self.backend.find(root, number, 1)
@@ -461,29 +544,35 @@ class BtrfsSession(FilesystemSession):
     def _get_node(self, ref):
         kind, args = self.address(ref)
         b = self.backend
-        if kind == "super":
-            offset, = args
-            sb, raw = read_super(b.sources, b.source_id, offset)
+        if kind in ("super", "superdev"):
+            source_id = b.source_id if kind == "super" else b.device_sources[args[0]]
+            offset = args[-1]
+            sb, raw = read_super(b.sources, source_id, offset)
             if sb.fsid != b.sb.fsid:
                 raise ValueError("Superblock belongs to a different filesystem")
             names = ("fsid", "bytenr", "flags", "magic", "generation", "root", "chunk_root", "log_root", "total_bytes", "bytes_used",
                      "num_devices", "sectorsize", "nodesize", "sys_chunk_array_size", "compat_flags", "compat_ro_flags", "incompat_flags", "csum_type", "label")
-            fields = b.fields(sb, offset, physical=True, names=names) + (Field("Metadata checksum", "CRC32C verified"),)
+            fields = b.fields(sb, offset, physical=True, names=names, source_id=source_id) + (Field("Metadata checksum", "CRC32C verified", checksum),)
+            for field in b.fields(sb.dev_item, offset + c_btrfs.btrfs_super_block.fields["dev_item"].offset, physical=True, source_id=source_id):
+                field.name = "dev_item." + field.name
+                fields += (field,)
             diagnostics = ("Incomplete sources: only superblocks are available",) if self.metadata_only else ()
+            diagnostics += tuple(str(diagnostic) for diagnostic in self.diagnostics)
             if sb.log_root:
                 diagnostics += ("Tree log is present; no replay is performed",)
-            return self.node(ref, f"Superblock at 0x{offset:X}", kind, fields, (SourceRange(b.source_id, offset, SUPER_SIZE),), diagnostics)
+            title = f"Superblock at 0x{offset:X}" if len(b.supers) == 1 else f"Device {sb.dev_item.devid}: superblock 0x{offset:X}"
+            return self.node(ref, title, kind, fields, (SourceRange(source_id, offset, SUPER_SIZE),), diagnostics)
         if kind == "tree":
             tree_id, = args
             tree = b.tree(tree_id)
             raw, header = b.block(tree.root_offset)
-            fields = b.fields(header, tree.root_offset, tree.root_offset) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
+            fields = b.fields(header, tree.root_offset, tree.root_offset) + (Field("Metadata checksum", "CRC32C verified", checksum),)
             return self.node(ref, self.tree_title(tree_id), "block", fields, b.ranges(tree.root_offset, len(raw), tree.root_offset),
                              actions=self.tree_counterparts(ref, tree_id), description=self.tree_description(tree_id))
         if kind == "block":
             logical, = args
             raw, header = b.block(logical)
-            fields = b.fields(header, logical, logical) + (Field("Metadata checksum", "CRC32C verified", "Validation result; not an on-disk field"),)
+            fields = b.fields(header, logical, logical) + (Field("Metadata checksum", "CRC32C verified", checksum),)
             purpose = f"stores {header.nritems} metadata records" if not header.level else f"routes key ranges to {header.nritems} child blocks"
             return self.node(ref, f"{'Leaf' if not header.level else 'Branch'} 0x{logical:X}", kind, fields, b.ranges(logical, len(raw), logical),
                              actions=self.block_counterparts(ref, logical), description=purpose)
@@ -493,6 +582,8 @@ class BtrfsSession(FilesystemSession):
             objectid, type, offset = loc.item.key.objectid, loc.item.key.type, loc.item.key.offset
             fields = self.key_fields(loc.item.key, loc.descriptor, loc.leaf, root)
             fields += b.fields(loc.item, loc.descriptor, loc.leaf, names=("offset", "size"))
+            for field in fields[-2:]:
+                field.name = "item." + field.name
             schema = {1: c_btrfs.btrfs_inode_item, 132: c_btrfs.btrfs_root_item, 108: c_btrfs.btrfs_file_extent_item_inline,
                       144: c_btrfs.btrfs_root_ref, 156: c_btrfs.btrfs_root_ref,
                       216: c_btrfs.btrfs_dev_item, 228: c_btrfs.btrfs_chunk}.get(type)
@@ -506,11 +597,65 @@ class BtrfsSession(FilesystemSession):
                         for field in b.fields(stripe, loc.logical + 48 + index * 32, loc.leaf):
                             field.name = f"stripe[{index}].{field.name}"
                             fields += (field,)
+            extra = {168: ("refs", "generation", "flags"), 169: ("refs", "generation", "flags"),
+                     192: ("used", "chunk_objectid", "flags"), 204: ("chunk_tree", "chunk_objectid", "chunk_offset", "length")}.get(type, ())
+            if extra:
+                required = 48 if type == 204 else len(extra) * 8
+                if len(loc.data) < required:
+                    raise ValueError("Truncated allocation or device extent record")
+                for index, name in enumerate(extra):
+                    at = index * 8
+                    fields += (Field(name, int.from_bytes(loc.data[at:at + 8], "little"), records[type][name], ranges=b.ranges(loc.logical + at, 8, loc.leaf)),)
+                if type == 204:
+                    fields += (Field("chunk_tree_uuid", loc.data[32:48].hex(), records[type]["chunk_tree_uuid"], ranges=b.ranges(loc.logical + 32, 16, loc.leaf)),)
+            if type == 128:
+                if len(loc.data) % 4:
+                    raise ValueError("Invalid CRC32C checksum array size")
+                fields += (Field("Checksum count", len(loc.data) // 4, "Number of sectors covered, calculated by dividing payload length by four bytes per CRC32C."),
+                           Field("Sector size", b.sb.sectorsize, "Number of data bytes covered by each checksum"),
+                           Field("CRC32C array", loc.data[:64].hex() + ("..." if len(loc.data) > 64 else ""),
+                                 "Little-endian 4-byte checksums in logical sector order; full bytes are available in HEX", b.ranges(loc.logical, len(loc.data), loc.leaf)))
+            actions = []
+            views = ()
+            diagnostics = ()
+            if type in (84, 96):
+                entries = list(b.directory_records(loc.data))
+                for index, (at, entry, length) in enumerate(entries):
+                    decoded = self.entry_fields(loc, at, entry)
+                    if len(entries) > 1:
+                        for field in decoded:
+                            field.name = f"entry[{index}].{field.name}"
+                    fields += decoded
+            try:
+                if type in (84, 96):
+                    for at, entry, length in entries:
+                        target = self.entry_target(root, entry)
+                        if target:
+                            action = self.inode_action(*target)
+                            if len(entries) > 1 or target[0] != root:
+                                action.label += " (" + entry.name.decode("utf-8", "backslashreplace") + ")"
+                            actions.append(action)
+                elif root in self.root_items and type == 1:
+                    fields += (Field("Root ID", root, "Subvolume or snapshot containing this inode. Its number is stored in key.objectid."),)
+                    if stat.S_ISREG(value.mode) or stat.S_ISLNK(value.mode):
+                        views = (f"{self.id}:file:{root}:{objectid}",)
+                        first = next(b.items(root, objectid, 108), None)
+                        if first:
+                            path = self.record_path(root, first)
+                            actions.append(Link("Go to first extent", "extent", path[-1], True, path))
+                elif root in self.root_items and type in (12, 13, 24, 108):
+                    if type == 108 and value.compression:
+                        views = (f"{self.id}:extent:{root}:{objectid}:{offset}",)
+                    action = self.inode_action(root, objectid)
+                    if type == 108:
+                        action.relation = "owner"
+                    actions.append(action)
+            except (KeyError, ValueError, EOFError, BtrfsError) as exc:
+                diagnostics = (f"Related record unavailable: {exc}",)
             title = self.record_title(loc.item.key, loc.data, root)
             description = self.record_title(loc.item.key, loc.data, root, detailed=True)
-            fields = (Field("Meaning", description, "Explanation derived from the record key and payload"),) + fields
             ranges = b.ranges(loc.descriptor, len(c_btrfs.btrfs_item), loc.leaf) + b.ranges(loc.logical, len(loc.data), loc.leaf)
-            return self.node(ref, title, kind, fields, ranges, identity=(root, objectid, type, offset), description=description)
+            return self.node(ref, title, kind, fields, ranges, diagnostics, views, identity=(root, objectid, type, offset), actions=tuple(actions), description=description)
         if kind == "pointer":
             logical, index = args
             raw, header = b.block(logical)
@@ -520,14 +665,13 @@ class BtrfsSession(FilesystemSession):
             pointer = c_btrfs.btrfs_key_ptr(raw[HEADER_SIZE + index * width:HEADER_SIZE + (index + 1) * width])
             position = logical + HEADER_SIZE + index * width
             fields = self.key_fields(pointer.key, position, logical, header.owner) + b.fields(pointer, position, logical, names=("blockptr", "generation"))
-            fields = (Field("Meaning", "Search boundary for a child subtree; this is not a leaf record"),) + fields
             return self.node(ref, f"Pointer 0x{pointer.blockptr:X}", kind, fields, b.ranges(position, width, logical),
                              actions=self.block_counterparts(ref, logical, index),
                              description="Child subtree starting with: " + self.record_title(pointer.key, tree_id=header.owner, detailed=True))
         if kind == "inode":
             root, number = args
             loc, inode = self.inode(root, number)
-            fields = (Field("Root ID", root, "Derived from the selected tree"), Field("Inode number", number, "Object ID from this record's key", b.ranges(loc.descriptor, 8, loc.leaf))) + b.fields(inode, loc.logical, loc.leaf)
+            fields = (Field("Root ID", root, "ID of the selected subvolume or snapshot tree. Inode numbers are local to this tree."), Field("Inode number", number, "Object ID from the record key. Combine it with the root ID to identify this inode.", b.ranges(loc.descriptor, 8, loc.leaf))) + b.fields(inode, loc.logical, loc.leaf)
             views = (f"{self.id}:file:{root}:{number}",) if stat.S_ISREG(inode.mode) or stat.S_ISLNK(inode.mode) else ()
             return self.node(ref, f"{'Directory' if stat.S_ISDIR(inode.mode) else 'Inode'} {number}", kind, fields,
                              b.ranges(loc.logical, len(loc.data), loc.leaf), views=views, identity=(root, number, 1))
@@ -539,16 +683,15 @@ class BtrfsSession(FilesystemSession):
                 raise KeyError("Unknown directory record")
             at, entry, length = entries[record]
             logical = loc.logical + at
-            fields = b.fields(entry.location, logical, loc.leaf)
-            fields += b.fields(entry, logical, loc.leaf, names=("transid", "data_len", "name_len", "type"))
-            fields += (Field("name", entry.name.decode("utf-8", "backslashreplace"), ranges=b.ranges(logical + 30, entry.name_len, loc.leaf)),)
+            fields = self.entry_fields(loc, at, entry)
             return self.node(ref, entry.name.decode("utf-8", "backslashreplace"), kind, fields, b.ranges(logical, length, loc.leaf),
                              identity=(root, directory, 96, index, record))
         if kind in ("extent", "data"):
             root, number, offset = args
             loc, extent = self.extent(root, number, offset)
-            fields = (Field("File offset", offset, "File offset from the extent record key", b.ranges(loc.descriptor + 9, 8, loc.leaf)),) + b.fields(extent, loc.logical, loc.leaf)
+            fields = (Field("File offset", offset, "Starting byte in the file, taken from the key. This differs from the offset within the extent.", b.ranges(loc.descriptor + 9, 8, loc.leaf)),) + b.fields(extent, loc.logical, loc.leaf)
             diagnostics = ()
+            views = (f"{self.id}:extent:{root}:{number}:{offset}",) if extent.compression else ()
             ranges = b.ranges(loc.logical, len(loc.data), loc.leaf)
             if kind == "data":
                 _, inode = self.inode(root, number)
@@ -558,15 +701,15 @@ class BtrfsSession(FilesystemSession):
                     diagnostics = ("Synthetic zero range; no physical file-content bytes",)
                 elif extent.compression or extent.encryption or extent.other_encoding:
                     ranges = b.ranges(extent.disk_bytenr, extent.disk_num_bytes) if extent.type != 0 else b.ranges(loc.logical + 21, len(loc.data) - 21, loc.leaf)
-                    diagnostics = ("Encoded raw bytes; decoded content is unavailable in B1",)
+                    diagnostics = ("Compressed or encoded physical bytes; choose Decoded extent for supported compression",)
                 else:
                     logical = loc.logical + 21 if extent.type == 0 else extent.disk_bytenr + extent.offset
                     ranges = b.ranges(logical, count, loc.leaf if extent.type == 0 else None)
-                    diagnostics = ("File data checksum not verified in B1",)
-                fields = (Field("File offset", offset, "Logical file coordinate derived from the parent extent record"),
-                          Field("Content length", count, "Derived from the extent length and inode size"))
+                    diagnostics = ("Data integrity is checked when reading logical file content or inspecting physical locations",)
+                fields = (Field("File offset", offset, "Start of this range in bytes from the beginning of the file, taken from the parent extent key."),
+                          Field("Content length", count, "Logical bytes available in this range, clipped to the file length stored in the inode."))
             return self.node(ref, f"{'Data' if kind == 'data' else 'Extent'} at file offset {offset}", kind, fields, ranges, diagnostics,
-                             identity=(root, number, 108, offset))
+                             identity=(root, number, 108, offset), views=views)
         raise KeyError(ref.key)
 
     def link(self, ref, key, label, relation="references", expandable=None, context=None, path=(), description=""):
@@ -576,14 +719,16 @@ class BtrfsSession(FilesystemSession):
 
     def fixed_links(self, ref, kind, args):
         b = self.backend
-        if kind == "super":
+        if kind in ("super", "superdev"):
             links = []
-            selected, raw = read_super(b.sources, b.source_id, args[0])
+            source_id = b.source_id if kind == "super" else b.device_sources[args[0]]
+            selected, raw = read_super(b.sources, source_id, args[-1])
             for offset in (SUPER_OFFSET, 64 * 1024 * 1024, 256 * 1024 * 1024 * 1024):
-                if offset != args[0] and offset + SUPER_SIZE <= b.sources.size_of(b.source_id):
-                    raw = b.sources.read_at(b.source_id, offset, SUPER_SIZE)
+                if offset != args[-1] and offset + SUPER_SIZE <= b.sources.size_of(source_id):
+                    raw = b.sources.read_at(source_id, offset, SUPER_SIZE)
                     if raw[64:72] == b"_BHRfS_M" and raw[32:48] == b.sb.fsid:
-                        links.append(self.link(ref, f"super:{offset}", f"Superblock mirror at 0x{offset:X}"))
+                        key = f"super:{offset}" if kind == "super" else f"superdev:{args[0]}:{offset}"
+                        links.append(self.link(ref, key, f"Superblock mirror at 0x{offset:X}"))
             if not self.metadata_only:
                 root_key = "tree:1" if selected.root == b.sb.root else f"block:{selected.root}"
                 chunk_key = "tree:3" if selected.chunk_root == b.sb.chunk_root else f"block:{selected.chunk_root}"
@@ -604,7 +749,7 @@ class BtrfsSession(FilesystemSession):
                 if header.level:
                     label = f"Pointer 0x{item.blockptr:X}"
                     description = "Child subtree starting with: " + description
-                links.append(self.link(ref, target, label, expandable=bool(header.level) or key.type in (1, 96, 108, 132), description=description))
+                links.append(self.link(ref, target, label, expandable=bool(header.level) or key.type in (108, 132), description=description))
             return links
         if kind == "pointer":
             logical, index = args
@@ -638,20 +783,14 @@ class BtrfsSession(FilesystemSession):
             loc = self.record_location(ref, *args)
             root = loc.tree_id
             objectid, type, offset = loc.item.key.objectid, loc.item.key.type, loc.item.key.offset
-            if type in (1, 96, 108):
+            if type == 108:
                 try:
                     active = b.find(root, objectid, type, offset)
                 except KeyError:
                     return []
                 if (active.leaf, active.index) != (loc.leaf, loc.index):
                     return []
-            if type == 96:
-                return [self.link(ref, f"dirent:{root}:{objectid}:{offset}:{record}", entry.name.decode("utf-8", "backslashreplace"))
-                        for record, (at, entry, size) in enumerate(b.directory_records(loc.data))]
-            if type == 1:
-                return [self.link(ref, f"inode:{root}:{objectid}", "Decoded inode")]
-            if type == 108:
-                return [self.link(ref, f"extent:{root}:{objectid}:{offset}", "File extent")]
+                return [self.link(ref, f"data:{root}:{objectid}:{offset}", "Stored data", expandable=False)]
             if type == 132:
                 item = c_btrfs.btrfs_root_item(loc.data)
                 if not item.bytenr:
@@ -727,8 +866,22 @@ class BtrfsSession(FilesystemSession):
         if not isinstance(view_id, str):
             raise KeyError("Invalid byte view ID")
         parts = view_id.split(":")
-        if len(parts) != 4 or parts[:2] != [self.id, "file"]:
+        if len(parts) not in (4, 5) or parts[0] != self.id or parts[1] not in ("file", "extent"):
             raise KeyError("Foreign byte view")
+        if parts[1] == "extent":
+            if len(parts) != 5:
+                raise KeyError("Invalid extent view")
+            ref = self.ref("filesystem", f"extent:{parts[2]}:{parts[3]}:{parts[4]}")
+            _, args = self.address(ref)
+            key = tuple(args)
+            if key not in self.file_views:
+                self.file_views[key] = BtrfsExtentView(self.backend, *args, view_id)
+                if len(self.file_views) > 8:
+                    self.file_views.popitem(last=False)
+            self.file_views.move_to_end(key)
+            return self.file_views[key]
+        if len(parts) != 4:
+            raise KeyError("Invalid file view")
         ref = self.ref("filesystem", f"inode:{parts[2]}:{parts[3]}")
         _, args = self.address(ref)
         _, inode = self.inode(*args)
@@ -749,6 +902,37 @@ class BtrfsSession(FilesystemSession):
             return self.view(view_id).read(offset, length)
         except BtrfsError as exc:
             raise ValueError(f"Cannot read btrfs view: {exc}") from exc
+
+    def get_locations(self, ref, field_index=None):
+        self.begin()
+        kind, args = self.address(ref)
+        node = self._get_node(ref)
+        if field_index is not None and (isinstance(field_index, bool) or not isinstance(field_index, int) or not 0 <= field_index < len(node.fields)):
+            raise ValueError("Invalid field index")
+        ranges = node.ranges if field_index is None else node.fields[field_index].ranges
+        if not ranges:
+            return ()
+        if kind in ("super", "superdev"):
+            return (PhysicalLocation("Selected superblock", ranges, "CRC32C verified"),)
+        metadata = None
+        verify_data = False
+        checksum_enabled = True
+        if kind == "tree":
+            metadata = self.backend.tree(args[0]).root_offset
+        elif kind in ("block", "pointer", "item"):
+            metadata = args[0]
+        elif kind == "inode":
+            metadata = self.inode(*args)[0].leaf
+        elif kind == "dirent":
+            metadata = self.backend.find(args[0], args[1], 96, args[2]).leaf
+        elif kind in ("extent", "data"):
+            loc, extent = self.extent(*args)
+            if kind == "extent" or extent.type == 0:
+                metadata = loc.leaf
+            else:
+                verify_data = extent.type == 1
+                checksum_enabled = not self.inode(*args[:2])[1].flags & 1
+        return self.backend.physical_locations(ranges, metadata, verify_data, checksum_enabled)
 
     def close(self):
         if not self.closed:
