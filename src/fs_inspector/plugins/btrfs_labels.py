@@ -46,9 +46,15 @@ ITEM_TYPES = {
     168: "EXTENT_ITEM",
     169: "METADATA_ITEM",
     192: "BLOCK_GROUP_ITEM",
+    198: "FREE_SPACE_INFO",
+    199: "FREE_SPACE_EXTENT",
+    200: "FREE_SPACE_BITMAP",
     204: "DEV_EXTENT",
     216: "DEV_ITEM",
     228: "CHUNK_ITEM",
+    249: "PERSISTENT_ITEM",
+    251: "UUID_KEY_SUBVOL",
+    252: "UUID_KEY_RECEIVED_SUBVOL",
 }
 
 
@@ -82,6 +88,16 @@ def key_description(objectid, type, offset):
         return f"Allocated metadata block at logical address 0x{objectid:X}, tree level {offset}"
     if type == 192:
         return f"Block group at logical address 0x{objectid:X}, length {offset} bytes"
+    if type in (198, 199, 200):
+        role = {198: "Block group free-space summary", 199: "Free range", 200: "Free-space bitmap"}[type]
+        return f"{role} at logical address 0x{objectid:X}, covering {offset} bytes"
+    if type == 249:
+        if objectid == 0:
+            return f"Persistent error counters for device {offset}"
+        return f"Persistent record of subtype {objectid} with lookup value {offset}"
+    if type in (251, 252):
+        identity = "received UUID" if type == 252 else "UUID"
+        return f"Index entry mapping a subvolume {identity} to root IDs"
     if type == 204:
         return f"Device {objectid}: allocated range at physical offset 0x{offset:X}"
     if type == 216:
@@ -93,22 +109,37 @@ def key_description(objectid, type, offset):
     return f"Unknown record type {type}: object {objectid}, key value {offset}"
 
 
-def key_meanings(type):
+def key_meanings(type, objectid=None):
     if type in (1, 12, 13, 24, 84, 96, 108):
         object_meaning = "Inode number within this metadata tree; not a subvolume ID"
     elif type in (132, 144, 156):
         object_meaning = "Tree or subvolume root ID"
+    elif type in (198, 199, 200):
+        object_meaning = "Logical starting byte of the range described by this free-space record."
+    elif type in (251, 252):
+        object_meaning = "First eight bytes of the UUID interpreted as a little-endian number. The other half is in key.offset."
+    elif type == 249:
+        object_meaning = "Persistent record subtype. Zero selects the device error counters."
+    elif type in (168, 169, 192):
+        object_meaning = "Logical starting byte of the allocated extent or block group. Use the chunk map to find its device."
+    elif type == 204:
+        object_meaning = "Device ID on which this physical extent is allocated."
+    elif type == 128:
+        object_meaning = "Reserved checksum object ID. The key offset gives the first logical byte covered."
+    elif type == 48:
+        object_meaning = "Reserved ID used to group objects awaiting orphan cleanup."
     elif type == 216:
         object_meaning = "Reserved object ID for device records; the device ID is in key.offset"
     elif type == 228:
         object_meaning = "Reserved object ID for chunk records; not an inode or subvolume ID"
     else:
-        object_meaning = "Object identifier interpreted according to the record type"
+        object_meaning = "First component used to order keys in the tree. This reader does not decode the object for this record type."
     offsets = {
         1: "Unused key component for an inode item, normally zero",
         12: "Parent inode number",
         13: "Hash used to index the extended inode reference",
         24: "Hash of an extended attribute name",
+        48: "ID of the object tracked for cleanup in this tree.",
         84: "Hash used for directory name lookup; not a byte offset",
         96: "Directory entry index; not a byte offset",
         108: "Start of this extent within the logical file, in bytes",
@@ -119,19 +150,25 @@ def key_meanings(type):
         168: "Allocated extent length, in bytes",
         169: "Level of the allocated metadata block",
         192: "Block group length, in bytes",
+        198: "Size in bytes of the block group whose free space is summarized here.",
+        199: "Length of the contiguous free range in bytes.",
+        200: "Length of the logical range covered by the bitmap, measured in bytes.",
         204: "Physical byte offset within the device",
         216: "Device ID (devid)",
         228: "Logical filesystem address at which this chunk starts",
+        249: "ID of the device whose errors are counted." if objectid == 0 else "Lookup value within this persistent record subtype.",
+        251: "Second half of the local subvolume UUID, interpreted as a little-endian number.",
+        252: "Second half of the received subvolume UUID, interpreted as a little-endian number.",
     }
     name = ITEM_TYPES.get(type, "Unknown record type")
-    return {"objectid": object_meaning, "type": f"{name} (type code {type})",
-            "offset": offsets.get(type, "Type-specific key value; not necessarily a physical address")}
+    return {"objectid": object_meaning, "type": f"{name} (code {type}). This code determines how to interpret the other key components and the payload.",
+            "offset": offsets.get(type, "Final sorting component for entries with the same object ID and type. Its specific meaning is unknown for this type.")}
 
 
 def chunk_description(logical, flags):
     uses = [name for bit, name in ((1, "Data"), (2, "System metadata"), (4, "Metadata")) if flags & bit]
-    profile = "DUP" if flags & 0x20 else "SINGLE"
-    placement = "two physical copies on this device" if profile == "DUP" else "one physical copy"
+    profile = chunk_profile(flags)
+    placement = {"DUP": "two physical copies on one device", "RAID1": "two physical copies on different devices", "SINGLE": "one physical copy"}.get(profile, "unsupported placement")
     return f"{' / '.join(uses) or 'Unknown'} chunk at logical 0x{logical:X} ({profile}: {placement})"
 
 
@@ -178,5 +215,9 @@ def key_label(objectid, type, offset):
 
 def chunk_label(logical, flags):
     uses = [name for bit, name in ((1, "Data"), (2, "System"), (4, "Metadata")) if flags & bit]
-    profile = "DUP" if flags & 0x20 else "SINGLE"
+    profile = chunk_profile(flags)
     return f"{'/'.join(uses) or 'Unknown'} chunk 0x{logical:X} ({profile})"
+
+
+def chunk_profile(flags):
+    return {0: "SINGLE", 0x10: "RAID1", 0x20: "DUP"}.get(int(flags) & ~7, f"Profile 0x{int(flags) & ~7:X}")
