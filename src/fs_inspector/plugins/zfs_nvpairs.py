@@ -1,175 +1,8 @@
+from caterpillar.py import *
+from caterpillar.shortcuts import lenof
+
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
-from fs_inspector.core.plugin_api import LinkPage
-
-class ValueWithOffset:
-    def __init__(self, value, offset):
-        self.value = value
-        self.offset = offset
-
-class NVPair:
-    def __init__(
-        self,
-        enc_size,
-        dec_size,
-        name,
-        data_type,
-        n_elem,
-        data,
-    ):
-        self.enc_size = enc_size
-        self.dec_size = dec_size
-        self.name = name
-        self.data_type = data_type
-        self.n_elem = n_elem
-        self.data = data
-
-    def get_own_node(self, ref, source_id, offset):
-        return Node(
-            ref,
-            self.name.value,
-            "nvpair",
-            (
-                Field(
-                    "encoded size",
-                    self.enc_size.value,
-                    "",
-                    (SourceRange(source_id, offset + self.enc_size.offset, self.dec_size.offset - self.enc_size.offset),)
-                ),
-                Field(
-                    "decoded size",
-                    self.dec_size.value,
-                    "",
-                    (SourceRange(source_id, offset + self.dec_size.offset, self.name.offset - self.dec_size.offset),)
-                ),
-                Field(
-                    "name",
-                    self.name.value,
-                    "",
-                    (SourceRange(source_id, offset + self.name.offset, self.data_type.offset - self.name.offset),)
-                ),
-                Field(
-                    "data type",
-                    self.data_type.value,
-                    "",
-                    (SourceRange(source_id, offset + self.data_type.offset, self.n_elem.offset - self.data_type.offset),)
-                ),
-                Field(
-                    "number of elements",
-                    self.n_elem.value,
-                    "",
-                    (SourceRange(source_id, offset + self.n_elem.offset, self.data.offset - self.n_elem.offset),)
-                ),
-                Field(
-                    "data",
-                    self.data.value,
-                    "",
-                    (SourceRange(source_id, offset + self.data.offset, self.enc_size.value - (self.data.offset - self.enc_size.offset)),)
-                ),
-            ),
-            (SourceRange(source_id, offset + self.enc_size.offset, self.enc_size.value),)
-        )
-
-    def get_node(self, ref, key, source_id, offset):
-        if key == "":
-            return self.get_own_node(ref, source_id, offset)
-        # assuming data is an nvlist for now
-        return self.data.value.get_node(ref, key.split(":", maxsplit=1)[1], source_id, offset) # + self.data.offset)
-
-    def get_children(self, ref, index):
-        match self.data_type.value:
-            case DataType.UINT32:
-                return LinkPage(())
-            case DataType.UINT64:
-                return LinkPage(())
-            case DataType.STRING:
-                return LinkPage(())
-            case DataType.NVLIST:
-                return LinkPage(
-                    (Link(
-                        f"NVList: {self.name.value}",
-                        "TODO",
-                        NodeRef(ref.session_id, ref.context_id, f"{ref.key}:data")
-                    ),)
-                )
-                #return LinkPage(())
-        raise NotImplementedError
-
-    def _get_children_links(self, ref):
-        match self.data_type.value:
-            case DataType.BOOLEAN:
-                return LinkPage(())
-            case DataType.UINT32:
-                return LinkPage(())
-            case DataType.UINT64:
-                return LinkPage(())
-            case DataType.STRING:
-                return LinkPage(())
-            case DataType.NVLIST:
-                return LinkPage((
-                    Link(
-                        f"NVList: {self.name.value}",
-                        "TODO",
-                        NodeRef(ref.session_id, ref.context_id, f"{ref.key}data:")
-                    ),
-                ))
-
-    def list_links(self, ref, key):
-        if key == "":
-            return self._get_children_links(ref)
-        # assuming data is an nvlist for now
-        return self.data.value.list_links(ref, key.split(":", maxsplit=1)[1])
-
-
-class NVList:
-    def __init__(
-        self,
-        nvl_version,
-        nvl_nvflag,
-        nvpairs,
-        size
-    ):
-        self.nvl_version = nvl_version
-        self.nvl_nvflag = nvl_nvflag
-        self.nvpairs = nvpairs
-        self._size = size
-
-    def get_own_node(self, ref, source_id, offset):
-        return Node(
-            ref,
-            "Name/value list",
-            "nvlist",
-            (
-                Field("nvl_version", self.nvl_version.value, "", (SourceRange(source_id, offset, 4),)),
-                Field("nvl_nvflag", self.nvl_nvflag.value, "", (SourceRange(source_id, offset + 4, 4),)),
-            ),
-            (SourceRange(source_id, offset, self._size),)
-        )
-
-    def get_node(self, ref, key, source_id, offset):
-        if key == "":
-            return self.get_own_node(ref, source_id, offset)
-        key_split = key.split(":", maxsplit=1)
-        index = int(key_split[0])
-        nvpair = self.nvpairs[index]
-        return nvpair.value.get_node(ref, key_split[1], source_id, offset) # + nvpair.offset)
-
-    def _get_children_links(self, ref):
-        return LinkPage([
-            Link(
-                self.nvpairs[i].value.name.value,
-                "TODO",
-                NodeRef(ref.session_id, ref.context_id, f"{ref.key}{i}:"),
-                data_type_can_has_links(self.nvpairs[i].value.data_type.value)
-            )
-            for i in range(len(self.nvpairs))
-        ])
-
-    def list_links(self, ref, key):
-        if key == "":
-            return self._get_children_links(ref)
-        key_split = key.split(":", maxsplit=1)
-        index = int(key_split[0])
-        return self.nvpairs[index].value.list_links(ref, key_split[1])
+from fs_inspector.plugins.zfs_struct import Address, ZfsStruct
 
 class DataType:
     DONTCARE      = -1
@@ -202,105 +35,175 @@ class DataType:
     UINT8_ARRAY   = 26
     DOUBLE        = 27
 
-def data_type_can_has_links(data_type):
-    match data_type:
+def bytes_as_type(raw_data, type):
+    match type:
+        case DataType.DONTCARE:
+            return raw_data
+        case DataType.UNKNOWN:
+            return raw_data
         case DataType.BOOLEAN:
-            return False
+            return raw_data
+        case DataType.BYTE:
+            return raw_data
+        case DataType.INT16:
+            return int.from_bytes(raw_data, byteorder="big", signed=True)
+        case DataType.UINT16:
+            return int.from_bytes(raw_data, byteorder="big", signed=False)
+        case DataType.INT32:
+            return int.from_bytes(raw_data, byteorder="big", signed=True)
         case DataType.UINT32:
-            return False
+            return int.from_bytes(raw_data, byteorder="big", signed=False)
+        case DataType.INT64:
+            return int.from_bytes(raw_data, byteorder="big", signed=True)
         case DataType.UINT64:
-            return False
+            return int.from_bytes(raw_data, byteorder="big", signed=False)
         case DataType.STRING:
-            return False
+            return raw_data[4:].decode()
+        case DataType.BYTE_ARRAY:
+            return raw_data
+        case DataType.INT16_ARRAY:
+            return raw_data
+        case DataType.UINT16_ARRAY:
+            return raw_data
+        case DataType.INT32_ARRAY:
+            return raw_data
+        case DataType.UINT32_ARRAY:
+            return raw_data
+        case DataType.INT64_ARRAY:
+            return raw_data
+        case DataType.UINT64_ARRAY:
+            return raw_data
+        case DataType.STRING_ARRAY:
+            return raw_data
+        case DataType.HRTIME:
+            return raw_data
         case DataType.NVLIST:
-            return None
-        case _:
-            raise NotImplementedError
+            return raw_data
+        case DataType.NVLIST_ARRAY:
+            return raw_data
+        case DataType.BOOLEAN_VALUE:
+            return raw_data
+        case DataType.INT8:
+            return raw_data
+        case DataType.UINT8:
+            return raw_data
+        case DataType.BOOLEAN_ARRAY:
+            return raw_data
+        case DataType.INT8_ARRAY:
+            return raw_data
+        case DataType.UINT8_ARRAY:
+            return raw_data
+        case DataType.DOUBLE:
+            return raw_data
 
-def align(length, alignment=4):
-    if length % alignment == 0:
-        return length
-    return length - length % alignment + alignment
+def can_have_children(datatype):
+    return datatype == DataType.NVLIST
 
-class NVListDecoder:
-    def __init__(self, data, init_offset=0):
-        self._data = data
-        self._offset = init_offset
+def align(x):
+    return (x + 3) & 0xFFFC
 
-    def _read_integer(self, length, signed):
-        data = int.from_bytes(
-            self._data[self._offset : self._offset + length],
-            byteorder="big", # XDR uses big endian
-            signed=signed
+@struct(order=BigEndian)
+class NVPair:
+    enc_size  : uint32
+    dec_size  : uint32
+    name_len  : uint32
+    name      : String(align(this.name_len))
+    data_type : uint32
+    n_elem    : uint32
+    data      : Bytes(this.enc_size  - 12 - align(this.name_len) - 8)
+
+@struct(order=BigEndian)
+class NVList:
+    nvl_version : uint32
+    nvl_nvflag    : uint32
+    nvpairs : NVPair[...]
+
+@struct(order=BigEndian)
+class PackedNVList:
+    enc_method_and_host_endian : Bytes(4)
+    nvlist                     : NVList
+
+class NVPair2(ZfsStruct):
+    def __init__(self, instance, address, key):
+        self.title = "Name/value pair"
+        self.kind = "nvpair"
+        self.name = f"Name/value pair {key}"
+        self.key = f"nvpair{key}"
+        self.relation = "TODO: relation"
+        self.hasLinks = None
+        self.instance = instance
+        self.address = address
+        name_len = align(self.instance.name_len)
+        source_ranges = [()] * 7 if address.compressed else [
+            (SourceRange(address.source_id, address.offset, 4),),
+            (SourceRange(address.source_id, address.offset + 4, 4),),
+            (SourceRange(address.source_id, address.offset + 8, 4),),
+            (SourceRange(address.source_id, address.offset + 12, name_len),),
+            (SourceRange(address.source_id, address.offset + 12 + name_len, 4),),
+            (SourceRange(address.source_id, address.offset + 16 + name_len, 4),),
+            (SourceRange(address.source_id, address.offset + 20 + name_len, self.instance.enc_size - 20 - name_len),),
+        ]
+        self.fields = (
+            Field("encoded size", self.instance.enc_size, "", source_ranges[0]),
+            Field("decoded size", self.instance.dec_size, "", source_ranges[1]),
+            Field("name length", self.instance.name_len, "", source_ranges[2]),
+            Field("name", self.instance.name, "", source_ranges[3]),
+            Field("data type", self.instance.data_type, "", source_ranges[4]),
+            Field("number of elements", self.instance.n_elem, "", source_ranges[5]),
+            Field("data", bytes_as_type(self.instance.data, self.instance.data_type), "", source_ranges[6]),
         )
-        offset = self._offset
-        self._offset += length
-        return ValueWithOffset(data, offset)
+        if self.instance.data_type == DataType.NVLIST:
+            #hdr_len = 12 + align(self.instance.name_len) + 8
+            self.children = [
+                NVList2(unpack(NVList, self.instance.data), (address + 20 + name_len).set_length(self.instance.enc_size - 20 - name_len).child(), "")
+            ]
+        else:
+            self.children = []
 
-    def _read_string(self):
-        offset = self._offset
-        length = self._read_integer(4, False).value
-        data = self._data[self._offset : self._offset + length].decode()
-        self._offset += align(length, 4)
-        return ValueWithOffset(data, offset)
-
-    def _read_nvpair(self):
-        init_offset = self._offset
-        enc_size = self._read(DataType.UINT32)
-        dec_size = self._read(DataType.UINT32)
-        if enc_size.value == 0 and dec_size.value == 0:
-            return None
-        try:
-            name = self._read(DataType.STRING)
-        except:
-            self._offset = init_offset + enc_size.value
-            return ValueWithOffset(None, init_offset)
-        data_type = self._read(DataType.UINT32)
-        n_elem = self._read(DataType.UINT32)
-        try:
-            data = self._read(data_type.value)
-        except:
-            res = ValueWithOffset(
-                NVPair(enc_size, dec_size, name, data_type, n_elem, ValueWithOffset("Malformed data", self._offset)),
-                init_offset
+class NVList2(ZfsStruct):
+    def __init__(self, instance, address, key):
+        self.title = "Name/value list"
+        self.kind = "nvlist"
+        self.name = f"Name/value list {key}"
+        self.key = f"nvlist{key}"
+        self.relation = "TODO: relation"
+        self.hasLinks = None
+        self.instance = instance
+        self.address = address
+        source_ranges = [(), ()] if address.compressed else [
+            (SourceRange(address.source_id, address.offset, 4),),
+            (SourceRange(address.source_id, address.offset + 4, 4),),
+        ]
+        self.fields = (
+            Field("version", self.instance.nvl_version, "", source_ranges[0]),
+            Field("flag", self.instance.nvl_nvflag, "", source_ranges[1]),
+        )
+        self.children = []
+        offset = 8
+        for index in range(len(self.instance.nvpairs)):
+            enc_size = self.instance.nvpairs[index].enc_size
+            self.children.append(
+                NVPair2(self.instance.nvpairs[index], (address + offset).set_length(enc_size).child(), index)
             )
-            self._offset += init_offset + enc_size.value
-            return res
-        return ValueWithOffset(
-            NVPair(enc_size, dec_size, name, data_type, n_elem, data),
-            init_offset
-        )
+            offset += enc_size
 
-    def _read_nvlist(self):
-        init_offset = self._offset
-        nvl_version = self._read(DataType.UINT32)
-        nvl_nvflag = self._read(DataType.UINT32)
-        nvpairs = []
-        while True:
-            nvpair = self._read_nvpair()
-            if nvpair == None:
-                break
-            nvpairs.append(nvpair)
-        return ValueWithOffset(
-            NVList(nvl_version, nvl_nvflag, nvpairs, self._offset - init_offset),
-            init_offset
-        )
+class PackedNVList2(ZfsStruct):
+    def __init__(self, instance, address, key):
+        self.title = "Name/value list"
+        self.kind = "packed_nvlist"
+        self.name = f"Name/value list {key}"
+        self.key = f"packed_nvlist{key}"
+        self.relation = "TODO: relation"
+        self.hasLinks = None
+        self.instance = instance
+        self.address = address
+        self.nvlist = NVList2(self.instance.nvlist, (address + 4).set_length(address.length - 4), "")
+        source_range = () if address.compressed else (SourceRange(address.source_id, address.offset, 4),)
+        self.fields = (
+            Field("encoding method and host endian", "0x" + self.instance.enc_method_and_host_endian.hex(), "", source_range),
+        ) + self.nvlist.fields
+        self.children = self.nvlist.children
 
 
-    def _read(self, data_type):
-        match data_type:
-            case DataType.BOOLEAN:
-                return ValueWithOffset(None, self._offset)
-            case DataType.UINT32:
-                return self._read_integer(4, False)
-            case DataType.UINT64:
-                return self._read_integer(8, False)
-            case DataType.STRING:
-                return self._read_string()
-            case DataType.NVLIST:
-                return self._read_nvlist()
-            case _:
-                raise NotImplementedError
-
-    def decode(self):
-        return self._read(DataType.NVLIST)
+def decode_packed_nvlist(data, address, key):
+    return PackedNVList2(unpack(PackedNVList, data), address, key)
