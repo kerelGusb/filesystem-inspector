@@ -5,20 +5,17 @@ from fs_inspector.core.plugin_api import (
     API_VERSION,
     FilesystemPlugin,
     FilesystemSession,
-    LinkPage,
     PluginDescriptor,
     ProbeCandidate,
     ProbeResult,
 )
-from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.plugins.zfs_vdev_label import decode_vdev_label
 from fs_inspector.plugins.zfs_uberblock import MAGIC_BIG_ENDIAN, MAGIC_LITTLE_ENDIAN
-from fs_inspector.plugins.zfs_struct import Address, ZfsStruct
+from fs_inspector.plugins.zfs_physical_vdev import ZfsPhysVDevStruct
 
-CANDIDATE_ID = "vdev" # which one?
+CANDIDATE_ID = "vdev"
 CONTEXT_ID = "current"
-
-VDEV_LABEL_SIZE = 256 * 1024 # bytes
+ROOT_KEY = "phys_vdev:"
 
 class ZfsOpenError(ValueError):
     pass
@@ -28,7 +25,6 @@ class ZfsPlugin(FilesystemPlugin):
 
     def probe(self, input_set, limits):
         source_id = input_set.source_ids[0]
-        #uberblock = UberblockArray(input_set, source_id, 128 * 1024)
         offset = 0x20000
         for index in range(128):
             magic = input_set.read_at(source_id, offset + 1024 * index, 8)
@@ -44,7 +40,7 @@ class ZfsPlugin(FilesystemPlugin):
                     ),
                 ))
             break
-        return ProbeResult(diagnostics=("Cannot read the zfs signature",))
+        return ProbeResult(diagnostics=("Cannot read the ZFS signature",))
 
     def open(
         self,
@@ -69,13 +65,9 @@ class ZfsSession(FilesystemSession):
     ):
         self._input_set = input_set
         self._source_id = source_id
-        # only parse the first vdev label for now
-        #self._vdev_labels = [VDevLabel(input_set, source_id, 0)]
-        self._vdev_labels = [
-            decode_vdev_label(input_set.read_at(source_id, 0, 0x40000), Address(input_set, source_id, 0, 0x40000, False, None), 0),
-        ]#[VDevLabel2(input_set.read_at(source_id, 0, 0x40000), Address(input_set, source_id, 0, 0x40000, False, None), 0)]
+        self._vdev = ZfsPhysVDevStruct(input_set, source_id)
         self._session_id = uuid4().hex
-        self._root_ref = NodeRef(self._session_id, CONTEXT_ID, "vdev_label:0:")
+        self._root_ref = NodeRef(self._session_id, CONTEXT_ID, ROOT_KEY)
         self._closed = False
 
     def contexts(self):
@@ -90,19 +82,15 @@ class ZfsSession(FilesystemSession):
 
     def get_node(self, ref):
         self._ensure_open()
-        key_split = ref.key.split(":", maxsplit=2)
-        if key_split[0] == "vdev_label":
-            return self._vdev_labels[int(key_split[1])].get_node(ref, key_split[2])
-        raise NotImplementedError
+        if ref.key.startswith("phys_vdev:"):
+            return self._vdev.get_node(ref, ref.key[len(ROOT_KEY):])
+        raise ValueError(f"Key not found: {ref.key}")
 
     def list_links(self, ref, cursor, limit):
         self._ensure_open()
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-            raise ValueError("limit must be a positive integer")
-        key_split = ref.key.split(":", maxsplit=2)
-        if key_split[0] == "vdev_label":
-            return self._vdev_labels[int(key_split[1])].list_links(ref, key_split[2])
-        return LinkPage(())
+        if ref.key.startswith("phys_vdev:"):
+            return self._vdev.list_links(ref, ref.key[len(ROOT_KEY):])
+        raise ValueError(f"Key not found: {ref.key}")
 
     def close(self):
         self._closed = True

@@ -25,7 +25,7 @@ class BlkPtr:
     blkptr : Unnamed[BlockPointerDefault, BlockPointerEncrypted, BlockPointerEmbedded]
 
 @struct(order=Dynamic)
-class DslDirPhys:
+class DslDirectory:
     dd_creation_time      : uint64
     dd_head_dataset_obj   : uint64
     dd_parent_obj         : uint64
@@ -48,7 +48,7 @@ class UnknownType:
     data : Bytes(...)
 
 @struct(order=Dynamic)
-class DNodePhys:
+class DNode:
     dn_type           : uint8
     dn_indblkshift    : uint8
     dn_nlevels        : uint8
@@ -71,7 +71,7 @@ class DNodePhys:
 
 @struct(order=Dynamic)
 class DNodeArray:
-    dnodes : DNodePhys[...]
+    dnodes : DNode[...]
 
 @struct(order=Dynamic)
 class IndirectBlock:
@@ -82,7 +82,7 @@ class ObjectArray:
     object_numbers: uint64[...]
 
 @struct(order=Dynamic)
-class DslDatasetPhys:
+class DslDataset:
     ds_dir_obj            : uint64
     ds_prev_snap_obj      : uint64
     ds_prev_snap_txg      : uint64
@@ -116,17 +116,17 @@ class ZilHeader:
     zh_pad           : uint64[3]
 
 @struct(order=Dynamic)
-class ObjsetPhys:
-    meta_dnode           : DNodePhys
+class Objset:
+    meta_dnode           : DNode
     zil_header           : ZilHeader
     os_type              : uint64
     os_flags             : uint64
     os_portable_mac      : uint8[ZIO_OBJSET_MAC_LEN]
     os_local_mac         : uint8[ZIO_OBJSET_MAC_LEN]
     os_pad0              : char[OBJSET_PHYS_SIZE_V2 - DNODE_LENGTH * 3 - ZIL_HEADER_LENGTH - 16 - 2 * ZIO_OBJSET_MAC_LEN]
-    os_userused_dnode    : DNodePhys
-    os_groupused_dnode   : DNodePhys
-    os_projectused_dnode : DNodePhys
+    os_userused_dnode    : DNode
+    os_groupused_dnode   : DNode
+    os_projectused_dnode : DNode
     os_pad1              : char[OBJSET_PHYS_SIZE_V3 - OBJSET_PHYS_SIZE_V2 - DNODE_LENGTH]
 
 @struct

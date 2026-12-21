@@ -1,7 +1,7 @@
 from caterpillar.py import unpack
 
 from fs_inspector.core.plugin_api import LinkPage
-from fs_inspector.plugins.zfs_struct import ZfsStruct, Address
+from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_caterpillar import *
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType
@@ -227,7 +227,6 @@ class ZapLeafChunk2(ZfsStruct):
             ))
         elif self.instance.type == ZAP_CHUNK_ARRAY:
             tag = ref.key.split("(")[1][:-2]
-            print(f"Tag: {tag}")
             return LinkPage(
                 () if self.instance.chunk.la_next == CHAIN_END else (
                     Link(

@@ -2,7 +2,7 @@ from caterpillar.py import *
 from caterpillar.shortcuts import lenof
 
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
-from fs_inspector.plugins.zfs_struct import Address, ZfsStruct
+from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 
 class DataType:
     DONTCARE      = -1

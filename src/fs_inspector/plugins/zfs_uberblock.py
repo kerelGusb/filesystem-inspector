@@ -4,14 +4,14 @@ from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_caterpillar import BlkPtr
 from fs_inspector.plugins.zfs_timestamp_display_format import display_timestamp
-from fs_inspector.plugins.zfs_struct import ZfsStruct
+from fs_inspector.plugins.zfs_struct_interface import ZfsStruct
 from fs_inspector.plugins.zfs_structures import BlockPointer
 
 MAGIC_BIG_ENDIAN    = b"\x00\xba\xb1\x0c\x00\x00\x00\x00"
 MAGIC_LITTLE_ENDIAN = b"\x0c\xb1\xba\x00\x00\x00\x00\x00"
 
 @struct(order=Dynamic, align_to=AlignTo(0x400, strict=False))
-class UberblockStruct:
+class Uberblock:
     magic             : Bytes(8)
     version           : DynByteOrder(key=(this.magic==MAGIC_LITTLE_ENDIAN)) + uint64
     txg               : uint64
@@ -19,7 +19,7 @@ class UberblockStruct:
     timestamp         : uint64
     rootbp            : BlkPtr
     software_version  : uint64
-    mmp_magic         : uint64
+    mmp_magic         : Bytes(8)
     mmp_delay         : uint64
     mmp_config        : uint64
     checkpoint_txg    : uint64
@@ -33,7 +33,7 @@ class UberblockStruct:
             Field("guid sum", self.guid_sum, "", (SourceRange(source_id, offset + 24, 8),)),
             Field("timestamp", display_timestamp(self.timestamp), "", (SourceRange(source_id, offset + 32, 8),)),
             Field("software version", self.software_version, "", (SourceRange(source_id, offset + 168, 8),)),
-            Field("MMP magic", self.mmp_magic, "", (SourceRange(source_id, offset + 176, 8),)),
+            Field("MMP magic", "0x" + self.mmp_magic.hex(), "", (SourceRange(source_id, offset + 176, 8),)),
             Field("MMP delay", self.mmp_delay, "", (SourceRange(source_id, offset + 184, 8),)),
             Field("MMP config", self.mmp_config, "", (SourceRange(source_id, offset + 192, 8),)),
             Field("checkpoint txg", self.checkpoint_txg, "", (SourceRange(source_id, offset + 200, 8),)),
@@ -57,7 +57,7 @@ class UberblockStruct:
     def get_child_address(self, key, address):
         return Address(address.input_set, address.source_id, address.offset + 40, 128, False, address.endian)
 
-class UberblockStruct2(ZfsStruct):
+class UberblockStruct(ZfsStruct):
     def __init__(self, instance, address, key):
         self.title = "Uberblock"
         self.kind = "uberblock"
@@ -82,4 +82,4 @@ class UberblockStruct2(ZfsStruct):
         return self.children
 
 def decode_uberblock(data, endian, key):
-    return UberblockStruct2(unpack(UberblockStruct, data, order=address.endian), endian, key)
+    return UberblockStruct(unpack(UberblockStruct, data, order=address.endian), endian, key)

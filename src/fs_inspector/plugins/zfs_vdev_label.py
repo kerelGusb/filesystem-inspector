@@ -1,7 +1,7 @@
 from caterpillar.py import *
 
-from fs_inspector.plugins.zfs_uberblock import UberblockStruct, UberblockStruct2
-from fs_inspector.plugins.zfs_struct import ZfsStruct
+from fs_inspector.plugins.zfs_uberblock import Uberblock, UberblockStruct
+from fs_inspector.plugins.zfs_struct_interface import ZfsStruct
 from fs_inspector.plugins.zfs_nvpairs import PackedNVList, PackedNVList2
 
 class BlankSpace(ZfsStruct):
@@ -33,9 +33,9 @@ class VDevLabel:
     blank_space : Bytes(0x2000)
     boot_header : Bytes(0x2000)
     nv_pairs    : Bytes(0x1C000)
-    ub_array    : UberblockStruct[128]
+    ub_array    : Uberblock[128]
 
-class VDevLabel2(ZfsStruct):
+class VDevLabelStruct(ZfsStruct):
     def __init__(self, instance, address, key):
         self.title = "VDevLabel"
         self.kind = "vdevlabel"
@@ -51,9 +51,9 @@ class VDevLabel2(ZfsStruct):
             BootHeader((address + 0x2000).set_length(0x2000)),
             PackedNVList2(unpack(PackedNVList, self.instance.nv_pairs), (address + 0x4000).set_length(0x1C000), ""),
         ] + sorted([
-            UberblockStruct2(self.instance.ub_array[index], (address + 0x20000 + 0x400 * index).set_length(0x400), index)
+            UberblockStruct(self.instance.ub_array[index], (address + 0x20000 + 0x400 * index).set_length(0x400), index)
             for index in range(128)
         ], key=lambda u: u.instance.txg, reverse=True)
 
 def decode_vdev_label(data, address, key):
-    return VDevLabel2(unpack(VDevLabel, data), address, key)
+    return VDevLabelStruct(unpack(VDevLabel, data), address, key)

@@ -1,12 +1,16 @@
 import lz4.block
 
-from fs_inspector.plugins.zfs_struct import ZfsStruct, Address
-from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType, print_objtype
 from fs_inspector.plugins.zfs_caterpillar import *
-from fs_inspector.core.models import Field
-from fs_inspector.plugins.zfs_zap import decode_zap
+from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType, print_objtype
+from fs_inspector.plugins.zfs_dsl_directory import decode_dsl_directory
+from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
+from fs_inspector.plugins.zfs_object_array import decode_object_array
+from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
+from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_timestamp_display_format import display_timestamp
-from fs_inspector.plugins.zfs_nvpairs import PackedNVList, PackedNVList2, decode_packed_nvlist
+from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
+from fs_inspector.plugins.zfs_zap import decode_zap
+from fs_inspector.core.models import Field
 
 ZIO_COMPRESS_OFF = 2
 ZIO_COMPRESS_LZ4 = 15
@@ -24,7 +28,7 @@ def decode_as_objtype(data, objtype, address, key, objnum):
         case DMUObjectType.DMU_OT_OBJSET:
             return decode_objset(data, address, key)
         case DMUObjectType.DMU_OT_DSL_DIR:
-            return decode_dsl_dir(data, address, key)
+            return decode_dsl_directory(data, address, key)
         case DMUObjectType.DMU_OT_DSL_DIR_CHILD_MAP:
             return decode_zap(data, address, key, objtype)
         case DMUObjectType.DMU_OT_DSL_DS_SNAP_MAP:
@@ -182,7 +186,7 @@ class BlockPointer(ZfsStruct):
             if not self.default().dvas[index].is_zero
         ]
 
-class IndirectBlock2(ZfsStruct):
+class IndirectBlockStruct(ZfsStruct):
     def __init__(self, instance, address, key, objnum, level):
         self.title = f"Indirect block {objnum}"
         self.kind = "indirect"
@@ -218,9 +222,9 @@ class IndirectBlock2(ZfsStruct):
         ]
 
 def decode_indirect_block(data, address, key, objnum, level):
-    return IndirectBlock2(unpack(IndirectBlock, data, order=address.endian), address, key, objnum, level)
+    return IndirectBlockStruct(unpack(IndirectBlock, data, order=address.endian), address, key, objnum, level)
 
-class ObjsetPhys2(ZfsStruct):
+class ObjsetStruct(ZfsStruct):
     def __init__(self, instance, address, key):
         self.title = "Object set"
         self.kind = "objset"
@@ -244,15 +248,14 @@ class ObjsetPhys2(ZfsStruct):
             Field("pad1", self.instance.os_pad1, "", ()),
         )
         self.children = [
-            #decode_dnode(self.instance.meta_dnode, self.address),
-            DNode2(self.instance.meta_dnode, self.address.child(), 0),
+            DNodeStruct(self.instance.meta_dnode, self.address.child(), 0),
             # TODO
         ]
 
 def decode_objset(data, address, key):
-    return ObjsetPhys2(unpack(ObjsetPhys, data, order=address.endian), address, key)
+    return ObjsetStruct(unpack(Objset, data, order=address.endian), address, key)
 
-class DNode2(ZfsStruct):
+class DNodeStruct(ZfsStruct):
     def __init__(self, instance, address, objnum):
         self.title = "DNode"
         self.kind = "dnode"
@@ -262,12 +265,6 @@ class DNode2(ZfsStruct):
         self.hasLinks = None
         self.instance = instance
         self.address = address
-        #self.children = [
-        #    BlockPointer(self.instance.dn_blkptr[index], self.address.child(), index) #32 * objnum + index)
-        #    for index in range(len(self.instance.dn_blkptr))
-        #] + ([] if self.instance.dn_bonuslen == 0 else [
-        #    decode_as_objtype(self.instance.dn_bonus, self.instance.dn_bonustype, address, "bonus", objnum)
-        #])
         self.fields = (
             Field("type", self.instance.dn_type, "", ()),
             Field("indirect block shift", self.instance.dn_indblkshift, "", ()),
@@ -301,9 +298,9 @@ class DNode2(ZfsStruct):
         return self.children
 
 def decode_dnode(data, address):
-    return DNode2(unpack(DNodePhys, data, order=address.endian), address)
+    return DNodeStruct(unpack(DNode, data, order=address.endian), address)
 
-class DNodeArray2(ZfsStruct):
+class DNodeArrayStruct(ZfsStruct):
     def __init__(self, instance, address, key, objnum):
         self.title = "DNode array"
         self.kind = "dnode_arr"
@@ -321,7 +318,7 @@ class DNodeArray2(ZfsStruct):
     def get_children(self):
         if self.children == None:
             self.children = [
-                DNode2(self.instance.dnodes[index], self.address.child(), self.objnum + index)
+                DNodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index)
                 for index in range(len(self.instance.dnodes))
             ]
         return self.children
@@ -334,97 +331,9 @@ class DNodeArray2(ZfsStruct):
         ]
 
 def decode_dnode_array(data, address, key, objnum):
-    return DNodeArray2(unpack(DNodeArray, data, order=address.endian), address, key, objnum)
+    return DNodeArrayStruct(unpack(DNodeArray, data, order=address.endian), address, key, objnum)
 
-class ObjectArray2(ZfsStruct):
-    def __init__(self, instance, address, key):
-        self.title = "Object array"
-        self.kind = "objarr"
-        self.name = f"Object array ({key})"
-        self.key = f"objarr{key}"
-        self.relation = "TODO: relation"
-        self.hasLinks = False
-        self.instance = instance
-        self.address = address
-        self.fields = tuple([
-            Field("object number", self.instance.object_numbers[index], "", ())
-            for index in range(len(self.instance.object_numbers))
-        ])
-        self.children = []
-
-def decode_object_array(data, address, key):
-    return ObjectArray2(unpack(ObjectArray, data, order=address.endian), address, key)
-
-class DslDir2(ZfsStruct):
-    def __init__(self, instance, address, key):
-        self.title = "DSL directory"
-        self.kind = "dsldir"
-        self.name = "DSL directory"
-        self.key = "dsldir"
-        self.relation = "TODO: relation"
-        self.hasLinks = False
-        self.instance = instance
-        self.address = address
-        self.fields = (
-            Field("creation time", display_timestamp(self.instance.dd_creation_time), "", ()),
-            Field("head dataset object", self.instance.dd_head_dataset_obj, "", ()),
-            Field("parent object", self.instance.dd_parent_obj, "", ()),
-            Field("origin object", self.instance.dd_origin_obj, "", ()),
-            Field("child dir zapobj", self.instance.dd_child_dir_zapobj, "", ()),
-            Field("used bytes", self.instance.dd_used_bytes, "", ()),
-            Field("compressed bytes", self.instance.dd_compressed_bytes, "", ()),
-            Field("uncompressed bytes", self.instance.dd_uncompressed_bytes, "", ()),
-            Field("quota", self.instance.dd_quota, "", ()),
-            Field("reserved", self.instance.dd_reserved, "", ()),
-            Field("props zapobj", self.instance.dd_props_zapobj, "", ()),
-            Field("deleg zapobj", self.instance.dd_deleg_zapobj, "", ()),
-            Field("flags", self.instance.dd_flags, "", ()),
-            Field("used breakdown", self.instance.dd_used_breakdown, "", ()),
-            Field("clones", self.instance.dd_clones, "", ()),
-            Field("pad", self.instance.dd_pad, "", ()),
-        )
-        self.children = []
-
-def decode_dsl_dir(data, address, key):
-    return DslDir2(unpack(DslDirPhys, data, order=address.endian), address, key)
-
-class UnknownType2(ZfsStruct):
-    def __init__(self, instance, address, key):
-        self.title = "Unknown type"
-        self.kind = "unknown"
-        self.name = "Unknown type"
-        self.key = "unknown"
-        self.relation = "TODO: relation"
-        self.hasLinks = False
-        self.instance = instance
-        self.address = address
-        self.fields = (
-            Field("raw data", self.instance.data.hex(" ", 4), "", ()),
-        )
-        self.children = []
-
-def decode_unknown_type(data, address, key):
-    return UnknownType2(unpack(UnknownType, data, order=address.endian), address, key)
-
-class PlainFileContent2(ZfsStruct):
-    def __init__(self, instance, address):
-        self.title = "Plain file contents"
-        self.kind = "plain_file_contents"
-        self.name = "Plain file contents"
-        self.key = "plain_file_contents"
-        self.relation = "TODO: relation"
-        self.hasLinks = False
-        self.instance = instance
-        self.address = address
-        self.fields = (
-            Field("file contents", self.instance.data.hex(" ", 4), "", ()),
-        )
-        self.children = []
-
-def decode_plain_file(data, address):
-    return PlainFileContent2(unpack(PlainFileContent, data), address)
-
-class DslDataset2(ZfsStruct):
+class DslDatasetStruct(ZfsStruct):
     def __init__(self, instance, address, key):
         self.title = "DSL dataset"
         self.kind = "dsldataset"
@@ -490,4 +399,4 @@ dataset represents.", ()),
         ]
 
 def decode_dsl_dataset(data, address, key):
-    return DslDataset2(unpack(DslDatasetPhys, data, order=address.endian), address, key)
+    return DslDatasetStruct(unpack(DslDataset, data, order=address.endian), address, key)
