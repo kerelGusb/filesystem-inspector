@@ -4,6 +4,7 @@ import lz4.block
 from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_dmu_object_types import print_objtype
+from fs_inspector.plugins.zfs_formatting_utils import format_bytes_hex
 
 VDEV_DESC = "Virtual device (vdev) this block is in."
 ASIZE_DESC = "Allocated size. The total size of all block allocated to hold the data this block pointer is pointing to. Can be \
@@ -22,7 +23,7 @@ Such data blocks are tracked in a deduplication table, or DDT."
 IS_ENCRYPTED_DESC = "Is the data pointed to by this block pointer encrypted"
 LEVEL_DESC = "If not zero, this block pointer is pointing to an array of block pointers called an indirect block. This allows block \
 pointers to reference objects that don't fit into a single data block (128KB). The level of indirection is the number of indirect \
-block between this block pointer and the data."
+blocks between this block pointer and the data."
 DMU_OBJTYPE_DESC = "The type of data this block pointer is pointing to. The layer of ZFS using these types is called the data \
 management unit, or DMU. It groups the blocks of data pointed to by the block pointers into objects."
 CHECKSUM_FUNC_DESC = "The checksum function used for computing the checksum field of this block pointer"
@@ -40,7 +41,7 @@ CHECKSUM_DESC = "256-bit checksum of the data this block pointer describes"
 PAYLOAD_DESC = "The data this block pointer is logically 'pointing to', embedded in its structure. This field is only present when \
 the 'is embedded' flag is set."
 
-@bitfield(order=Dynamic)
+@bitfield(order=Inherit)
 class AsizeAndVdev:
     _       : 8
     vdev    : 24
@@ -48,13 +49,13 @@ class AsizeAndVdev:
     asize   : 24
     is_zero : Computed(this.vdev == 0 and this.asize == 0)
 
-@bitfield(order=Dynamic)
+@bitfield(order=Inherit)
 class OffsetAndGang:
     gang    : 1
     offset  : 63
     is_zero : Computed(this.gang == 0 and this.offset == 0)
 
-@bitfield(order=Dynamic)
+@bitfield(order=Inherit)
 class BlkPtrProps:
     byteorder : 1
     dedup     : 1
@@ -112,7 +113,7 @@ class BlkPtrProps:
             Field("logical size", self.lsize, LSIZE_DESC, source_ranges[9]),
         ]
 
-@bitfield(order=Dynamic)
+@bitfield(order=Inherit)
 class BlkPtrPropsEmbedded:
     byteorder : 1
     dedup     : 1
@@ -170,7 +171,7 @@ class BlkPtrPropsEmbedded:
             Field("logical size", self.lsize, LSIZE_DESC, source_ranges[9]),
         ]
 
-@bitfield(order=Dynamic)
+@bitfield(order=Inherit)
 class BlkPtrProps2:
     rewrite : 1
     _       : 63
@@ -189,7 +190,7 @@ class BlkPtrProps2:
             Field("rewrite", self.rewrite, REWRITE_DESC, source_ranges)
         ]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class DVA:
     word1   : AsizeAndVdev
     word2   : OffsetAndGang
@@ -222,7 +223,7 @@ class DVA:
             Field("offset " + index, self.word2.offset, OFFSET_DESC, source_ranges[3]),
         ]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class BlockPointerDefault:
     dvas: DVA[3]
     props: BlkPtrProps
@@ -243,11 +244,11 @@ class BlockPointerDefault:
             Field("physical birth txg", self.physical_birth_txg, PHYS_BIRTH_TXG_DESC, (SourceRange(address.source_id, address.offset + 72, 8),) if address.length > 0 else ()),
             Field("logical birth txg", self.logical_birth_txg, LOG_BIRTH_TXG_DESC, (SourceRange(address.source_id, address.offset + 80, 8),) if address.length > 0 else ()),
             Field("fill count", self.fill_count, FILL_COUNT_DESC, (SourceRange(address.source_id, address.offset + 88, 8),) if address.length > 0 else ()),
-            Field("checksum", self.checksum, CHECKSUM_DESC, (SourceRange(address.source_id, address.offset + 96, 32),) if address.length > 0 else ()),
+            Field("checksum", format_bytes_hex(self.checksum), CHECKSUM_DESC, (SourceRange(address.source_id, address.offset + 96, 32),) if address.length > 0 else ()),
         ])
 
 # Block pointer of an encrypted block
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class BlockPointerEncrypted:
     dvas: DVA[2]
     salt : uint64
@@ -271,7 +272,7 @@ class BlockPointerEncrypted:
         raise NotImplementedError
 
 # Block pointer that contains embedded data
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class BlockPointerEmbedded:
     payload1 : Bytes(48)
     props : BlkPtrPropsEmbedded
@@ -286,5 +287,5 @@ class BlockPointerEmbedded:
         fields_props = self.props.get_fields(address + 48)
         return tuple(fields_props + [
             Field("logical birth txg", self.logical_birth_txg, LOG_BIRTH_TXG_DESC, ()),
-            Field("payload", self._get_payload(), PAYLOAD_DESC, ()),
+            Field("payload", format_bytes_hex(self._get_payload()), PAYLOAD_DESC, ()),
         ])

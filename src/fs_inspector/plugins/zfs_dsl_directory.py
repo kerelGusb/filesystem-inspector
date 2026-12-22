@@ -1,8 +1,8 @@
 from caterpillar.py import unpack
 
 from fs_inspector.plugins.zfs_caterpillar import DslDirectory
+from fs_inspector.plugins.zfs_formatting_utils import display_timestamp
 from fs_inspector.plugins.zfs_struct_interface import ZfsStruct
-from fs_inspector.plugins.zfs_timestamp_display_format import display_timestamp
 from fs_inspector.core.models import Field
 from fs_inspector.plugins.zfs_object_numbers import path_to_objnum
 from fs_inspector.core.models import Field, Link, NodeRef

@@ -6,6 +6,7 @@ from fs_inspector.plugins.zfs_caterpillar import *
 from fs_inspector.core.models import Field, Link, NodeRef
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType
 from fs_inspector.plugins.zfs_object_numbers import path_to_objnum
+from fs_inspector.plugins.zfs_formatting_utils import format_bytes_hex, format_int64_hex, format_int32_hex
 
 ZAP_CHUNK_ARRAY = 0xFB
 ZAP_CHUNK_ENTRY = 0xFC
@@ -39,8 +40,8 @@ def print_chunk_type(type):
 def format_value(value, objtype):
     if objtype == DMUObjectType.DMU_OT_DIRECTORY_CONTENTS:
         # object number is stored in the low 48 bits
-        return f"0x{value.to_bytes(8).hex()}, object number = {value & 0x0000FFFFFFFFFFFF}"
-    return value
+        return f"{format_int64_hex(value)}, object number = {value & 0x0000FFFFFFFFFFFF}"
+    return format_bytes_hex(value)
 
 def is_an_object_number(field_name):
     return field_name in ["free_bpobj", "features_for_write", "feature_descriptions", "config", "root_dataset", "features_for_read", "history", 
@@ -62,7 +63,6 @@ class MicroZapEntry2(ZfsStruct):
         self.fields = (
             Field("value", format_value(self.instance.mze_value, objtype), "", ()),
             Field("collision differentiator", self.instance.mze_cd, "", ()),
-            Field("pad", self.instance.mze_pad, "", ()),
             Field("name", self.instance.mze_name, "", ()),
         )
         self.children = []
@@ -112,7 +112,6 @@ class MicroZap2(ZfsStruct):
             Field("block type", print_block_type(self.instance.mz_block_type), "", ()),
             Field("salt", self.instance.mz_salt, "", ()),
             Field("normflags", self.instance.mz_normflags, "", ()),
-            Field("pad", self.instance.mz_pad, "", ()),
         )
         self.children = [
             MicroZapEntry2(self.instance.mz_chunk[index], self.address.child(), index, objtype)
@@ -132,7 +131,7 @@ class ZapHeader2(ZfsStruct):
         self.address = address
         self.fields = (
             Field("block type", print_block_type(self.instance.zap_block_type), "", ()),
-            Field("magic", self.instance.zap_magic, "", ()),
+            Field("magic", format_int64_hex(self.instance.zap_magic), "", ()),
             #Field("pointer table", self.instance.zap_ptrtbl, "", ()),
             Field("block", self.instance.zap_ptrtbl.zt_blk, "starting block number", ()),
             Field("number of blocks", self.instance.zap_ptrtbl.zt_numblks, "number of blocks", ()),
@@ -160,15 +159,13 @@ class ZapLeafHeader2(ZfsStruct):
         self.address = address
         self.fields = (
             Field("block type", print_block_type(self.instance.lh_block_type), "", ()),
-            Field("pad1", self.instance.lh_pad1, "", ()),
             Field("prefix", self.instance.lh_prefix, "hash prefix of this leaf", ()),
-            Field("magic", self.instance.lh_magic, "", ()),
+            Field("magic", format_int32_hex(self.instance.lh_magic), "", ()),
             Field("nfree", self.instance.lh_nfree, "number of free chunks", ()),
             Field("nentries", self.instance.lh_nentries, "number of entries", ()),
             Field("prefix length", self.instance.lh_prefix_len, "number of bits used to identify this", ()),
             Field("freelist", self.instance.lh_freelist, "chunk head of free list", ()),
             Field("flags", self.instance.lh_flags, "", ()),
-            Field("pad2", self.instance.lh_pad2, "", ()),
         )
         self.children = []
 
@@ -217,7 +214,6 @@ class ZapLeafChunk2(ZfsStruct):
                 )
         elif self.instance.type == ZAP_CHUNK_FREE:
             return (
-                Field("pad", self.instance.chunk.lf_pad, "", ()),
                 Field("next", self.instance.chunk.lf_next, "next in free list, or CHAIN_END", ()),
             )
         else:

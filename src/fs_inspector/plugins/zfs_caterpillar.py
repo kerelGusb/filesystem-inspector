@@ -17,11 +17,11 @@ ZAP_CHUNK_ARRAY = 251
 ZAP_CHUNK_ENTRY = 252
 ZAP_CHUNK_FREE  = 253
 
-@union(order=Dynamic)
+@union(order=Inherit)
 class BlkPtr:
     blkptr : Unnamed[BlockPointerDefault, BlockPointerEncrypted, BlockPointerEmbedded]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class DslDirectory:
     dd_creation_time      : uint64
     dd_head_dataset_obj   : uint64
@@ -44,7 +44,7 @@ class DslDirectory:
 class UnknownType:
     data : Bytes(...)
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class DNode:
     dn_type           : uint8
     dn_indblkshift    : uint8
@@ -66,19 +66,19 @@ class DNode:
     dn_bonus          : Bytes(this.dn_bonuslen)
     _                 : Bytes(448 - 128 * this.dn_nblkptr - this.dn_bonuslen)
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class DNodeArray:
     dnodes : DNode[...]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class IndirectBlock:
     block_pointers : BlkPtr[...]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ObjectArray:
     object_numbers: uint64[...]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class DslDataset:
     ds_dir_obj            : uint64
     ds_prev_snap_obj      : uint64
@@ -102,7 +102,7 @@ class DslDataset:
     ds_userrefs_obj       : uint64
     ds_pad                : uint64[5]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZilHeader:
     zh_claim_txg     : uint64
     zh_replay_seq    : uint64
@@ -112,7 +112,7 @@ class ZilHeader:
     zh_claim_lr_seq  : uint64
     zh_pad           : uint64[3]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class Objset:
     meta_dnode           : DNode
     zil_header           : ZilHeader
@@ -130,14 +130,14 @@ class Objset:
 class PlainFileContent:
     data: Bytes(...)
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class MicroZapEntry:
     mze_value : uint64
     mze_cd    : uint32
     mze_pad   : uint16
     mze_name  : String(50)
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class MicroZap:
     mz_block_type : uint64
     mz_salt       : uint64
@@ -145,7 +145,7 @@ class MicroZap:
     mz_pad        : uint64[5]
     mz_chunk      : MicroZapEntry[...]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapTable:
     zt_blk         : uint64
     zt_numblks     : uint64
@@ -154,7 +154,7 @@ class ZapTable:
     zt_blks_copied : uint64
 
 # The first block of a fatzap
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapPhys:
     zap_block_type  : uint64
     zap_magic       : uint64
@@ -166,7 +166,7 @@ class ZapPhys:
     zap_normflags   : uint64
     zap_flags       : uint64
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapLeafHeader:
     lh_block_type : uint64
     lh_pad1       : uint64
@@ -179,7 +179,7 @@ class ZapLeafHeader:
     lh_flags      : uint8
     lh_pad2       : uint8[11]
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapLeafEntry:
     le_value_intlen  : uint8
     le_next          : uint16
@@ -190,17 +190,17 @@ class ZapLeafEntry:
     le_cd            : uint32
     le_hash          : uint64
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapLeafArray:
     la_array : Bytes(21)
     la_next  : uint16
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapLeafFree:
     lf_pad  : uint8[21]
     lf_next : uint16
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapChunk:
     type  : uint8
     chunk : Branch(
@@ -210,7 +210,7 @@ class ZapChunk:
                 Otherwise(Bytes(23))
             )
 
-@struct(order=Dynamic)
+@struct(order=Inherit)
 class ZapLeaf(Struct):
     leaf_header : ZapLeafHeader
     leaf_hash   : uint16[512] # compute the size here

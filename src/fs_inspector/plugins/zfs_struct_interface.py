@@ -22,6 +22,9 @@ class Address:
     def set_compressed(self, compressed):
         return Address(self.input_set, self.source_id, self.offset, self.length, compressed, self.endian)
 
+    def set_endian(self, endian):
+        return Address(self.input_set, self.source_id, self.offset, self.length, self.compressed, endian)
+
     def child(self):
         if self.compressed:
             return self.set_length(0)

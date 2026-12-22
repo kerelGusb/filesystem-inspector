@@ -3,11 +3,11 @@ import lz4.block
 from fs_inspector.plugins.zfs_caterpillar import *
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType, print_objtype
 from fs_inspector.plugins.zfs_dsl_directory import decode_dsl_directory
+from fs_inspector.plugins.zfs_formatting_utils import display_timestamp
 from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
 from fs_inspector.plugins.zfs_object_array import decode_object_array
 from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
 from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
-from fs_inspector.plugins.zfs_timestamp_display_format import display_timestamp
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
 from fs_inspector.plugins.zfs_zap import decode_zap
 from fs_inspector.core.models import Field
@@ -251,11 +251,9 @@ class ObjsetStruct(ZfsStruct):
             Field("flags", self.instance.os_flags, "", ()),
             Field("portable mac", self.instance.os_portable_mac, "", ()),
             Field("local mac", self.instance.os_local_mac, "", ()),
-            Field("pad0", self.instance.os_pad0, "", ()),
             Field("userused dnode", self.instance.os_userused_dnode, "", ()),
             Field("groupused dnode", self.instance.os_groupused_dnode, "", ()),
             Field("projectused dnode", self.instance.os_projectused_dnode, "", ()),
-            Field("pad1", self.instance.os_pad1, "", ()),
         )
         self.children = [
             DNodeStruct(self.instance.meta_dnode, self.address.child(), 0),
@@ -287,12 +285,8 @@ class DNodeStruct(ZfsStruct):
             Field("data block size in 512b sectors", self.instance.dn_datablkszsec, "", ()),
             Field("bonus length", self.instance.dn_bonuslen, "", ()),
             Field("extra slots", self.instance.dn_extra_slots, "", ()),
-            Field("pad2", self.instance.dn_pad2, "", ()),
             Field("largest allocated block id", self.instance.dn_maxblkid, "", ()),
             Field("bytes (or sectors) of disk space", self.instance.dn_used, "", ()),
-            Field("pad3", self.instance.dn_pad3, "", ()),
-            Field("bonus", self.instance.dn_bonus.hex(" ", 4), "", ()),
-            Field("bytes after bonus", self.instance._.hex(" ", 4), "", ())
         )
         self.children = None
         self.objnum = objnum
@@ -402,7 +396,6 @@ dataset represents.", ()),
             Field("next clones obj", self.instance.ds_next_clones_obj, "", ()),
             Field("props obj", self.instance.ds_props_obj, "", ()),
             Field("userrefs obj", self.instance.ds_userrefs_obj, "", ()),
-            Field("pad", self.instance.ds_pad, "", ()),
         )
         self.children = [
             BlockPointer(self.instance.ds_bp, address, 0)
