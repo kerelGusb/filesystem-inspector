@@ -42,6 +42,13 @@ def format_value(value, objtype):
         return f"0x{value.to_bytes(8).hex()}, object number = {value & 0x0000FFFFFFFFFFFF}"
     return value
 
+def is_an_object_number(field_name):
+    return field_name in ["free_bpobj", "features_for_write", "feature_descriptions", "config", "root_dataset", "features_for_read", "history", 
+    "creation_version", "sync_bplist", "feature_enabled_txg", "empty_bpobj"]
+
+def get_field_description(field_name):
+    return ""
+
 class MicroZapEntry2(ZfsStruct):
     def __init__(self, instance, address, key, objtype):
         self.title = "Micro ZAP"
@@ -62,20 +69,34 @@ class MicroZapEntry2(ZfsStruct):
         self.objtype = objtype
 
     def list_links(self, ref, key):
-        if self.objtype != DMUObjectType.DMU_OT_DIRECTORY_CONTENTS:
-            return LinkPage(())
-        if key != "":
-            raise ValueError(f"Key not found: {ref.key}")
-        # object number is stored in the low 48 bits
-        path = path_to_objnum(ref.key, self.instance.mze_value & 0x0000FFFFFFFFFFFF)
-        return LinkPage((
-            Link(
-                "Referenced object",
-                "TODO: relation",
-                NodeRef(ref.session_id, ref.context_id, path),
-                None
-            ),
-        ))
+        match self.objtype:
+            case DMUObjectType.DMU_OT_DIRECTORY_CONTENTS:
+                if key != "":
+                    raise ValueError(f"Key not found: {ref.key}")
+                # object number is stored in the low 48 bits
+                path = path_to_objnum(ref.key, self.instance.mze_value & 0x0000FFFFFFFFFFFF)
+                return LinkPage((
+                    Link(
+                        "Referenced object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path),
+                        None
+                    ),
+                ))
+            case DMUObjectType.DMU_OT_DSL_DIR_CHILD_MAP:
+                if key != "":
+                    raise ValueError(f"Key not found: {ref.key}")
+                path = path_to_objnum(ref.key, self.instance.mze_value)
+                return LinkPage((
+                    Link(
+                        "Referenced object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path),
+                        None
+                    ),
+                ))
+            case _:
+                return LinkPage(())
 
 class MicroZap2(ZfsStruct):
     def __init__(self, instance, address, key, objtype):
@@ -244,12 +265,7 @@ class ZapLeaf2(ZfsStruct):
         self.instance = instance
         self.address = address
         self.fields = None
-        self.children = [
-            ZapLeafHeader2(self.instance.leaf_header, self.address.child())
-        ] + [
-            ZapLeafChunk2(self.instance.leaf_chunks[index], self.address.child(), index, f"Entry {index}")
-            for index in range(len(self.instance.leaf_chunks))
-        ]
+        self.children = []
 
     def get_bytes_from_array_chunks(self, head_index):
         res = b""
@@ -261,27 +277,39 @@ class ZapLeaf2(ZfsStruct):
         return res
 
     def get_fields(self, ref):
-        if self.fields == None:
-            fields = []
-            for chunk in self.instance.leaf_chunks:
-                if chunk.type != ZAP_CHUNK_ENTRY:
-                    continue
-                name = self.get_bytes_from_array_chunks(chunk.chunk.le_name_chunk).decode()
-                value_len_in_bytes = chunk.chunk.le_value_intlen * chunk.chunk.le_value_numints
-                value = self.get_bytes_from_array_chunks(chunk.chunk.le_value_chunk)[:value_len_in_bytes]
-                if chunk.chunk.le_value_numints == 1:
-                    value = int.from_bytes(value, byteorder="big")
-                if name.strip("\x00") != "":
-                    fields.append(Field(name, value, "", ()))
-            self.fields = ZapLeafHeader2(self.instance.leaf_header, self.address.child()).get_fields(ref) + tuple(fields)
+        if self.fields != None:
+            pass
+        fields = []
+        for chunk in self.instance.leaf_chunks:
+            if chunk.type != ZAP_CHUNK_ENTRY:
+                continue
+            name = self.get_bytes_from_array_chunks(chunk.chunk.le_name_chunk).decode().strip("\x00")
+            value_len_in_bytes = chunk.chunk.le_value_intlen * chunk.chunk.le_value_numints
+            value = self.get_bytes_from_array_chunks(chunk.chunk.le_value_chunk)[:value_len_in_bytes]
+            if chunk.chunk.le_value_numints == 1:
+                value = int.from_bytes(value, byteorder="big")
+            if name != "":
+                fields.append(Field(name, value, get_field_description(name), ()))
+        self.fields = ZapLeafHeader2(self.instance.leaf_header, self.address.child()).fields + tuple(fields)
         return self.fields
 
-    def get_visible_children(self):
-        return [self.children[0]] + [
-            self.children[index]
-            for index in range(1, len(self.children)-1)
-            if self.instance.leaf_chunks[index-1].type == ZAP_CHUNK_ENTRY
-        ]
+    def list_links(self, ref, key):
+        print("Hi from list_links!")
+        if key != "":
+            raise ValueError(f"Key not found: {ref.key}")
+        fields = self.get_fields(ref)
+        links = []
+        for field in fields:
+            if is_an_object_number(field.name):
+                links.append(
+                    Link(
+                        field.name,
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, field.value)),
+                        None
+                    )
+                )
+        return LinkPage(tuple(links))
 
 def decode_zap(data, address, key, objtype):
     block_type = data[:8]
