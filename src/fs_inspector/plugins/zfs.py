@@ -55,8 +55,6 @@ class ZfsPlugin(FilesystemPlugin):
 
         source_id = input_set.source_ids[0]
         source_size = input_set.size_of(source_id)
-        if source_size < VDEV_LABEL_SIZE:
-            raise ZfsOpenError("Source is too short")
         return ZfsSession(input_set, source_id)
 
 class ZfsSession(FilesystemSession):

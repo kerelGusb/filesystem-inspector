@@ -37,9 +37,9 @@ class VDevLabel:
 
 class VDevLabelStruct(ZfsStruct):
     def __init__(self, instance, address, key):
-        self.title = "VDevLabel"
+        self.title = "Virtual device (vdev) label"
         self.kind = "vdevlabel"
-        self.name = f"VDevLabel {key}"
+        self.name = f"Virtual device (vdev) label {key}"
         self.key = f"vdevlabel{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None

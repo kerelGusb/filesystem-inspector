@@ -3,12 +3,13 @@ from caterpillar.py import unpack
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_caterpillar import *
-from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
+from fs_inspector.core.models import Field, Link, NodeRef
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType
+from fs_inspector.plugins.zfs_object_numbers import path_to_objnum
 
-ZAP_CHUNK_ARRAY = 251
-ZAP_CHUNK_ENTRY = 252
-ZAP_CHUNK_FREE  = 253
+ZAP_CHUNK_ARRAY = 0xFB
+ZAP_CHUNK_ENTRY = 0xFC
+ZAP_CHUNK_FREE  = 0xFD
 
 CHAIN_END = 0xFFFF
 
@@ -21,37 +22,25 @@ ZBT_MICRO_BE  = b"\x80\x00\x00\x00\x00\x00\x00\x03"
 
 def print_block_type(type):
     if type == 0x8000000000000000:
-        return "leaf"
+        return "leaf (0x8000000000000000)"
     if type == 0x8000000000000001:
-        return "header"
+        return "header (0x8000000000000001)"
     if type == 0x8000000000000003:
-        return "micro"
+        return "micro (0x8000000000000003)"
 
 def print_chunk_type(type):
     if type == ZAP_CHUNK_ARRAY:
-        return "array"
+        return "array (0xFB)"
     if type == ZAP_CHUNK_ENTRY:
-        return "entry"
+        return "entry (0xFC)"
     if type == ZAP_CHUNK_FREE:
-        return "free"
+        return "free (0xFD)"
 
 def format_value(value, objtype):
     if objtype == DMUObjectType.DMU_OT_DIRECTORY_CONTENTS:
         # object number is stored in the low 48 bits
         return f"0x{value.to_bytes(8).hex()}, object number = {value & 0x0000FFFFFFFFFFFF}"
     return value
-
-def align(x, y):
-    return x // y * y
-
-def path_to_objnum(own_path, objnum):
-    own_path_split = own_path.rsplit("objset", maxsplit=1)
-    n_levels = own_path_split[1].split("dnode_arr", maxsplit=1)[0].count("bp")
-    path = own_path_split[0] + "objset" + own_path_split[1].split(":", maxsplit=1)[0] + ":dnode0:"
-    for level in range(n_levels - 1, 0, -1):
-        path = path + f"bp{align(objnum, 32 * pow(1024, level))}:indirectDVA0:"
-    path = path + f"bp{align(objnum, 32)}:dnode_arrDVA0:dnode{objnum}:"
-    return path
 
 class MicroZapEntry2(ZfsStruct):
     def __init__(self, instance, address, key, objtype):
@@ -123,7 +112,12 @@ class ZapHeader2(ZfsStruct):
         self.fields = (
             Field("block type", print_block_type(self.instance.zap_block_type), "", ()),
             Field("magic", self.instance.zap_magic, "", ()),
-            Field("pointer table", self.instance.zap_ptrtbl, "", ()),
+            #Field("pointer table", self.instance.zap_ptrtbl, "", ()),
+            Field("block", self.instance.zap_ptrtbl.zt_blk, "starting block number", ()),
+            Field("number of blocks", self.instance.zap_ptrtbl.zt_numblks, "number of blocks", ()),
+            Field("shift", self.instance.zap_ptrtbl.zt_shift, "bits to index it", ()),
+            Field("next block", self.instance.zap_ptrtbl.zt_nextblk, "next (larger) copy start block", ()),
+            Field("blocks copied", self.instance.zap_ptrtbl.zt_blks_copied, "number of source blocks copied", ()),
             Field("freeblk", self.instance.zap_freeblk, "the next free block", ()),
             Field("num leaves", self.instance.zap_num_leaves, "number of leaves", ()),
             Field("num entries", self.instance.zap_num_entries, "number of entries", ()),
@@ -249,13 +243,38 @@ class ZapLeaf2(ZfsStruct):
         self.hasLinks = None
         self.instance = instance
         self.address = address
-        self.fields = ()
+        self.fields = None
         self.children = [
             ZapLeafHeader2(self.instance.leaf_header, self.address.child())
         ] + [
             ZapLeafChunk2(self.instance.leaf_chunks[index], self.address.child(), index, f"Entry {index}")
             for index in range(len(self.instance.leaf_chunks))
         ]
+
+    def get_bytes_from_array_chunks(self, head_index):
+        res = b""
+        curr_chunk = self.instance.leaf_chunks[head_index].chunk
+        while curr_chunk.la_next != CHAIN_END:
+            res += curr_chunk.la_array
+            curr_chunk = self.instance.leaf_chunks[curr_chunk.la_next].chunk
+        res += curr_chunk.la_array
+        return res
+
+    def get_fields(self, ref):
+        if self.fields == None:
+            fields = []
+            for chunk in self.instance.leaf_chunks:
+                if chunk.type != ZAP_CHUNK_ENTRY:
+                    continue
+                name = self.get_bytes_from_array_chunks(chunk.chunk.le_name_chunk).decode()
+                value_len_in_bytes = chunk.chunk.le_value_intlen * chunk.chunk.le_value_numints
+                value = self.get_bytes_from_array_chunks(chunk.chunk.le_value_chunk)[:value_len_in_bytes]
+                if chunk.chunk.le_value_numints == 1:
+                    value = int.from_bytes(value, byteorder="big")
+                if name.strip("\x00") != "":
+                    fields.append(Field(name, value, "", ()))
+            self.fields = ZapLeafHeader2(self.instance.leaf_header, self.address.child()).get_fields(ref) + tuple(fields)
+        return self.fields
 
     def get_visible_children(self):
         return [self.children[0]] + [

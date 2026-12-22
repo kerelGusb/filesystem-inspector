@@ -93,6 +93,16 @@ def decode_compressed_as_objtype(data, compress, objtype, address, key, objnum):
         return decode_as_objtype(data, objtype, address, key, objnum)
     raise NotImplementedError(f"Unsupported compression type: {compress}")
 
+# If a structure is embedded in the compressed data we can't show a source range for it
+def decode_compressed_embedded_as_objtype(data, compress, objtype, address, key, objnum):
+    if compress == ZIO_COMPRESS_LZ4:
+        length = int.from_bytes(data[:4], byteorder="big")
+        decomp_data = lz4.block.decompress(data[4:4+length], uncompressed_size=length*256)
+        return decode_as_objtype(decomp_data, objtype, address.set_length(0).set_compressed(True), key, objnum)
+    if compress == ZIO_COMPRESS_OFF:
+        return decode_as_objtype(data, objtype, address, key, objnum)
+    raise NotImplementedError(f"Unsupported compression type: {compress}")
+
 def decode_compressed_indirect(data, compress, address, key, objnum, level):
     if compress == ZIO_COMPRESS_LZ4:
         length = int.from_bytes(data[:4], byteorder="big")
@@ -171,7 +181,7 @@ class BlockPointer(ZfsStruct):
     def get_children(self):
         if self.is_embedded():
             return [
-                decode_compressed_as_objtype(
+                decode_compressed_embedded_as_objtype(
                     self.embedded()._get_payload(),
                     self.default().props.compress,
                     self.default().props.type,

@@ -44,7 +44,7 @@ class ZfsStruct:
     def get_own_node(self, ref):
         return Node(
             ref,
-            self.title,
+            self.title + (" (compressed)" if self.address.compressed else ""),
             self.kind,
             self.get_fields(ref),
             self.address.get_source_ranges(),

@@ -13,9 +13,6 @@ OBJSET_PHYS_SIZE_V2 = 2048
 OBJSET_PHYS_SIZE_V3 = 4096
 ZIL_HEADER_LENGTH = 192 # TODO: define the block poiter size and derive the zil header size from that
 
-ZIO_COMPRESS_OFF = 2
-ZIO_COMPRESS_LZ4 = 15
-
 ZAP_CHUNK_ARRAY = 251
 ZAP_CHUNK_ENTRY = 252
 ZAP_CHUNK_FREE  = 253
