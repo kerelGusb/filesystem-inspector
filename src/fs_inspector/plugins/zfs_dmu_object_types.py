@@ -91,7 +91,7 @@ def print_objtype(objtype):
         case DMUObjectType.DMU_OT_INTENT_LOG:
             return "Intent log"
         case DMUObjectType.DMU_OT_DNODE:
-            return "DNode"
+            return "Dnode"
         case DMUObjectType.DMU_OT_OBJSET:
             return "Object set"
         case DMUObjectType.DMU_OT_DSL_DIR:

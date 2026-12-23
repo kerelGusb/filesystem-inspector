@@ -5,6 +5,7 @@ from fs_inspector.core.models import Field, Node, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
 from fs_inspector.plugins.zfs_dmu_object_types import print_objtype
 from fs_inspector.plugins.zfs_formatting_utils import format_bytes_hex
+from fs_inspector.plugins.zfs_zio import print_checksum_function, print_compress_function
 
 VDEV_DESC = "Virtual device (vdev) this block is in."
 ASIZE_DESC = "Allocated size. The total size of all block allocated to hold the data this block pointer is pointing to. Can be \
@@ -106,9 +107,9 @@ class BlkPtrProps:
             Field("encrypted", self.encrypted, IS_ENCRYPTED_DESC, source_ranges[2]),
             Field("level of indirection", self.level, LEVEL_DESC, source_ranges[3]),
             Field("DMU object type", f"{print_objtype(self.type)} ({self.type})", DMU_OBJTYPE_DESC, source_ranges[4]),
-            Field("checksum function", self.checksum, CHECKSUM_FUNC_DESC, source_ranges[5]),
+            Field("checksum function", f"{print_checksum_function(self.checksum)} ({self.checksum})", CHECKSUM_FUNC_DESC, source_ranges[5]),
             Field("is embedded", self.embedded, IS_EMBEDDED_DESC, source_ranges[6]),
-            Field("compression function", self.compress, COMPRESS_FUNC_DESC, source_ranges[7]),
+            Field("compression function", f"{print_compress_function(self.compress)} ({self.compress})", COMPRESS_FUNC_DESC, source_ranges[7]),
             Field("physical size", self.psize, PSIZE_DESC, source_ranges[8]),
             Field("logical size", self.lsize, LSIZE_DESC, source_ranges[9]),
         ]

@@ -44,8 +44,16 @@ class DslDirectory:
 class UnknownType:
     data : Bytes(...)
 
+@bitfield(order=Inherit)
+class DnodeFlags:
+    _                     : 4
+    userobjused_accounted : 1
+    spill_blkptr          : 1
+    userused_accounted    : 1
+    used_bytes            : 1
+
 @struct(order=Inherit)
-class DNode:
+class Dnode:
     dn_type           : uint8
     dn_indblkshift    : uint8
     dn_nlevels        : uint8
@@ -53,7 +61,7 @@ class DNode:
     dn_bonustype      : uint8
     dn_checksum       : uint8
     dn_compress       : uint8
-    dn_flags          : uint8
+    dn_flags          : DnodeFlags
     dn_datablkszsec   : uint16
     dn_bonuslen       : uint16
     dn_extra_slots    : uint8
@@ -67,8 +75,8 @@ class DNode:
     _                 : Bytes(448 - 128 * this.dn_nblkptr - this.dn_bonuslen)
 
 @struct(order=Inherit)
-class DNodeArray:
-    dnodes : DNode[...]
+class DnodeArray:
+    dnodes : Dnode[...]
 
 @struct(order=Inherit)
 class IndirectBlock:
@@ -114,16 +122,16 @@ class ZilHeader:
 
 @struct(order=Inherit)
 class Objset:
-    meta_dnode           : DNode
+    meta_dnode           : Dnode
     zil_header           : ZilHeader
     os_type              : uint64
     os_flags             : uint64
     os_portable_mac      : Bytes(ZIO_OBJSET_MAC_LEN)
     os_local_mac         : Bytes(ZIO_OBJSET_MAC_LEN)
     os_pad0              : char[OBJSET_PHYS_SIZE_V2 - DNODE_LENGTH * 3 - ZIL_HEADER_LENGTH - 16 - 2 * ZIO_OBJSET_MAC_LEN]
-    os_userused_dnode    : DNode
-    os_groupused_dnode   : DNode
-    os_projectused_dnode : DNode
+    os_userused_dnode    : Dnode
+    os_groupused_dnode   : Dnode
+    os_projectused_dnode : Dnode
     os_pad1              : char[OBJSET_PHYS_SIZE_V3 - OBJSET_PHYS_SIZE_V2 - DNODE_LENGTH]
 
 @struct

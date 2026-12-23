@@ -10,9 +10,37 @@ from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
 from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
 from fs_inspector.plugins.zfs_zap import decode_zap
+from fs_inspector.plugins.zfs_zio import print_checksum_function, print_compress_function
 from fs_inspector.core.models import Field
+
 ZIO_COMPRESS_OFF = 2
 ZIO_COMPRESS_LZ4 = 15
+
+class ObjsetType:
+    DMU_OST_NONE     = 0
+    DMU_OST_META     = 1
+    DMU_OST_ZFS      = 2
+    DMU_OST_ZVOL     = 3
+    DMU_OST_OTHER    = 4
+    DMU_OST_ANY      = 5
+    DMU_OST_NUMTYPES = 6
+
+def print_objset_type(type):
+    match type:
+        case ObjsetType.DMU_OST_NONE:
+            return "Uninitialised object set"
+        case ObjsetType.DMU_OST_META:
+            return "DSL (Dataset and Snapshot Layer) object set"
+        case ObjsetType.DMU_OST_ZFS:
+            return "ZPL (ZFS Posix Layer) object set"
+        case ObjsetType.DMU_OST_ZVOL:
+            return "ZVOL (ZFS Volume) object set"
+        case ObjsetType.DMU_OST_OTHER:
+            return "Other"
+        case ObjsetType.DMU_OST_ANY:
+            return "Any"
+        case ObjsetType.DMU_OST_NUMTYPES:
+            return "Numtypes"
 
 def decode_as_objtype(data, objtype, address, key, objnum):
     match objtype:
@@ -154,14 +182,14 @@ class BlockPointer(ZfsStruct):
         if self.dvas[index] == None:
             data = self.address.input_set.read_at(
                 self.address.source_id,
-                0x400000 + 0x200 * self.default().dvas[index].word2.offset,
+                0x400_000 + 0x200 * self.default().dvas[index].word2.offset,
                 (self.default().props.psize + 2)*512
             )
             if self.is_indirect():
                 self.dvas[index] = decode_compressed_indirect(
                     data,
                     self.default().props.compress,
-                    self.address.set_offset(0x400000 + 0x200 * self.default().dvas[index].word2.offset),
+                    self.address.set_offset(0x400_000 + 0x200 * self.default().dvas[index].word2.offset),
                     f"DVA{index}",
                     self.objnum,
                     self.default().props.level,
@@ -171,7 +199,7 @@ class BlockPointer(ZfsStruct):
                     data,
                     self.default().props.compress,
                     self.default().props.type,
-                    self.address.set_offset(0x400000 + 0x200 * self.default().dvas[index].word2.offset),
+                    self.address.set_offset(0x400_000 + 0x200 * self.default().dvas[index].word2.offset),
                     f"DVA{index}",
                     self.objnum,
                 )
@@ -244,55 +272,69 @@ class ObjsetStruct(ZfsStruct):
         self.instance = instance
         self.address = address
         self.fields = (
-            Field("type", self.instance.os_type, "", ()),
+            Field("type", f"{print_objset_type(self.instance.os_type)} ({self.instance.os_type})", "", ()),
             Field("flags", self.instance.os_flags, "", ()),
             Field("portable MAC", format_bytes_hex(self.instance.os_portable_mac), "", ()),
             Field("local MAC", format_bytes_hex(self.instance.os_local_mac), "", ()),
         )
         self.children = [
-            DNodeStruct(self.instance.meta_dnode, self.address.child(), "meta", 0),
+            DnodeStruct(self.instance.meta_dnode, self.address.child(), "meta", 0),
             ZilHeaderStruct(self.instance.zil_header, self.address.child(), ""),
-            DNodeStruct(self.instance.os_userused_dnode, self.address.child(), "userused", 0),
-            DNodeStruct(self.instance.os_groupused_dnode, self.address.child(), "groupused", 0),
-            DNodeStruct(self.instance.os_projectused_dnode, self.address.child(), "projectused", 0),
+            DnodeStruct(self.instance.os_userused_dnode, self.address.child(), "userused", 0),
+            DnodeStruct(self.instance.os_groupused_dnode, self.address.child(), "groupused", 0),
+            DnodeStruct(self.instance.os_projectused_dnode, self.address.child(), "projectused", 0),
         ]
 
 def decode_objset(data, address, key):
     return ObjsetStruct(unpack(Objset, data, order=address.endian), address, key)
 
-class DNodeStruct(ZfsStruct):
+DN_TYPE_DESC = "The type of object this dnode describes."
+DN_INDBLKSHIFT_DESC = "The binary logarithm of the size of an indirect block in bytes."
+DN_NLEVELS_DESC = "The level of indirection. How many block pointers need to be traversed to arrive at the data. For example, if this \
+field is set to 1, the block pointers within this dnode point directly to the data."
+DN_NBLKPTR_DESC = "The number of block pointers in this dnode."
+DN_BONUSTYPE_DESC = "The type of object the data in the bonus buffer of this dnode describes."
+DN_FLAG_SPILL_BLKPTR_DESC = "Does this dnode have a SA spill block pointer in the bonus buffer? "
+DN_DATABLKSZSEC_DESC = "The size of the data block in 512 byte sectors."
+DN_BONUSLEN_DESC = "The size of the bonus buffer."
+DN_EXTRA_SLOTS_DESC = "The number of subsequent slots consumed"
+DN_MAXBLKID_DESC = "The largest allocated block id"
+DN_USED_DESC = "Used disk space, in bytes starting from SPA version 3, in sectors for older versions."
+
+class DnodeStruct(ZfsStruct):
     def __init__(self, instance, address, key, objnum):
-        self.title = "DNode"
+        self.title = "Dnode"
         self.kind = "dnode"
         if key == objnum:
-            self.name = f"DNode {objnum}"
+            self.name = f"Dnode {objnum}"
         else:
-            self.name = f"DNode ({key})"
+            self.name = f"Dnode ({key})"
         if instance.dn_bonuslen > 0:
             self.name += f" ({print_objtype(instance.dn_type)}, {print_objtype(instance.dn_bonustype)})"
         else:
             self.name += f" ({print_objtype(instance.dn_type)})"
-        #self.name = f"DNode {objnum}"
-        #self.name = f"DNode {objnum} ({key}) ({print_objtype(instance.dn_type)}{"" if instance.dn_bonuslen == 0 else f", {print_objtype(instance.dn_bonustype)}"})"
         self.key = f"dnode{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None
         self.instance = instance
         self.address = address
         self.fields = (
-            Field("type", self.instance.dn_type, "", ()),
-            Field("indirect block shift", self.instance.dn_indblkshift, "", ()),
-            Field("number of levels", self.instance.dn_nlevels, "", ()),
-            Field("length of block pointer", self.instance.dn_nblkptr, "", ()),
-            Field("bonus type", self.instance.dn_bonustype, "", ()),
-            Field("checksum function", self.instance.dn_checksum, "", ()),
-            Field("compress", self.instance.dn_compress, "", ()),
-            Field("flags", self.instance.dn_flags, "", ()),
-            Field("data block size in 512b sectors", self.instance.dn_datablkszsec, "", ()),
-            Field("bonus length", self.instance.dn_bonuslen, "", ()),
-            Field("extra slots", self.instance.dn_extra_slots, "", ()),
-            Field("largest allocated block id", self.instance.dn_maxblkid, "", ()),
-            Field("bytes (or sectors) of disk space", self.instance.dn_used, "", ()),
+            Field("type", f"{print_objtype(self.instance.dn_type)} ({self.instance.dn_type})", DN_TYPE_DESC, ()),
+            Field("indirect block shift", self.instance.dn_indblkshift, DN_INDBLKSHIFT_DESC, ()),
+            Field("number of levels", self.instance.dn_nlevels, DN_NLEVELS_DESC, ()),
+            Field("length of block pointer", self.instance.dn_nblkptr, DN_NBLKPTR_DESC, ()),
+            Field("bonus type", f"{print_objtype(self.instance.dn_bonustype)} ({self.instance.dn_bonustype})", DN_BONUSTYPE_DESC, ()),
+            Field("checksum function", f"{print_checksum_function(self.instance.dn_checksum)} ({self.instance.dn_checksum})", "", ()),
+            Field("compression function",f"{print_compress_function(self.instance.dn_compress)} ({self.instance.dn_compress})", "", ()),
+            Field("used bytes", self.instance.dn_flags.used_bytes, "", ()),
+            Field("userused accounted", self.instance.dn_flags.userused_accounted, "", ()),
+            Field("spill block pointer", self.instance.dn_flags.spill_blkptr, DN_FLAG_SPILL_BLKPTR_DESC, ()),
+            Field("userobjused accounted", self.instance.dn_flags.userobjused_accounted, "", ()),
+            Field("data block size", self.instance.dn_datablkszsec, DN_DATABLKSZSEC_DESC, ()),
+            Field("bonus length", self.instance.dn_bonuslen, DN_BONUSLEN_DESC, ()),
+            Field("extra slots", self.instance.dn_extra_slots, DN_EXTRA_SLOTS_DESC, ()),
+            Field("max block id", self.instance.dn_maxblkid, DN_MAXBLKID_DESC, ()),
+            Field("used", self.instance.dn_used, DN_USED_DESC, ()),
         )
         self.children = None
         self.objnum = objnum
@@ -307,11 +349,11 @@ class DNodeStruct(ZfsStruct):
             ])
         return self.children
 
-class DNodeArrayStruct(ZfsStruct):
+class DnodeArrayStruct(ZfsStruct):
     def __init__(self, instance, address, key, objnum):
-        self.title = "DNode array"
+        self.title = "Dnode array"
         self.kind = "dnode_arr"
-        self.name = f"DNode array, objects {objnum}-{objnum+31} ({key})"
+        self.name = f"Dnode array, objects {objnum}-{objnum+31} ({key})"
         self.key = f"dnode_arr{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None
@@ -324,7 +366,7 @@ class DNodeArrayStruct(ZfsStruct):
     def get_children(self):
         if self.children == None:
             self.children = [
-                DNodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index, self.objnum + index)
+                DnodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index, self.objnum + index)
                 for index in range(len(self.instance.dnodes))
             ]
         return self.children
@@ -337,7 +379,7 @@ class DNodeArrayStruct(ZfsStruct):
         ]
 
 def decode_dnode_array(data, address, key, objnum):
-    return DNodeArrayStruct(unpack(DNodeArray, data, order=address.endian), address, key, objnum)
+    return DnodeArrayStruct(unpack(DnodeArray, data, order=address.endian), address, key, objnum)
 
 class ZilHeaderStruct(ZfsStruct):
     def __init__(self, instance, address, key):
