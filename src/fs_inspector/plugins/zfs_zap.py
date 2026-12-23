@@ -290,7 +290,6 @@ class ZapLeaf2(ZfsStruct):
         return self.fields
 
     def list_links(self, ref, key):
-        print("Hi from list_links!")
         if key != "":
             raise ValueError(f"Key not found: {ref.key}")
         fields = self.get_fields(ref)

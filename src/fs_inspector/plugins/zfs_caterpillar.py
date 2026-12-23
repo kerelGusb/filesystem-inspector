@@ -118,8 +118,8 @@ class Objset:
     zil_header           : ZilHeader
     os_type              : uint64
     os_flags             : uint64
-    os_portable_mac      : uint8[ZIO_OBJSET_MAC_LEN]
-    os_local_mac         : uint8[ZIO_OBJSET_MAC_LEN]
+    os_portable_mac      : Bytes(ZIO_OBJSET_MAC_LEN)
+    os_local_mac         : Bytes(ZIO_OBJSET_MAC_LEN)
     os_pad0              : char[OBJSET_PHYS_SIZE_V2 - DNODE_LENGTH * 3 - ZIL_HEADER_LENGTH - 16 - 2 * ZIO_OBJSET_MAC_LEN]
     os_userused_dnode    : DNode
     os_groupused_dnode   : DNode

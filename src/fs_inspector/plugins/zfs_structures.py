@@ -3,7 +3,7 @@ import lz4.block
 from fs_inspector.plugins.zfs_caterpillar import *
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType, print_objtype
 from fs_inspector.plugins.zfs_dsl_directory import decode_dsl_directory
-from fs_inspector.plugins.zfs_formatting_utils import display_timestamp
+from fs_inspector.plugins.zfs_formatting_utils import display_timestamp, format_bytes_hex
 from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
 from fs_inspector.plugins.zfs_object_array import decode_object_array
 from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
@@ -11,7 +11,6 @@ from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
 from fs_inspector.plugins.zfs_zap import decode_zap
 from fs_inspector.core.models import Field
-
 ZIO_COMPRESS_OFF = 2
 ZIO_COMPRESS_LZ4 = 15
 
@@ -245,30 +244,37 @@ class ObjsetStruct(ZfsStruct):
         self.instance = instance
         self.address = address
         self.fields = (
-            Field("meta dnode", self.instance.meta_dnode, "", ()),
-            Field("ZIL header", self.instance.zil_header, "", ()),
             Field("type", self.instance.os_type, "", ()),
             Field("flags", self.instance.os_flags, "", ()),
-            Field("portable mac", self.instance.os_portable_mac, "", ()),
-            Field("local mac", self.instance.os_local_mac, "", ()),
-            Field("userused dnode", self.instance.os_userused_dnode, "", ()),
-            Field("groupused dnode", self.instance.os_groupused_dnode, "", ()),
-            Field("projectused dnode", self.instance.os_projectused_dnode, "", ()),
+            Field("portable MAC", format_bytes_hex(self.instance.os_portable_mac), "", ()),
+            Field("local MAC", format_bytes_hex(self.instance.os_local_mac), "", ()),
         )
         self.children = [
-            DNodeStruct(self.instance.meta_dnode, self.address.child(), 0),
-            # TODO
+            DNodeStruct(self.instance.meta_dnode, self.address.child(), "meta", 0),
+            ZilHeaderStruct(self.instance.zil_header, self.address.child(), ""),
+            DNodeStruct(self.instance.os_userused_dnode, self.address.child(), "userused", 0),
+            DNodeStruct(self.instance.os_groupused_dnode, self.address.child(), "groupused", 0),
+            DNodeStruct(self.instance.os_projectused_dnode, self.address.child(), "projectused", 0),
         ]
 
 def decode_objset(data, address, key):
     return ObjsetStruct(unpack(Objset, data, order=address.endian), address, key)
 
 class DNodeStruct(ZfsStruct):
-    def __init__(self, instance, address, objnum):
+    def __init__(self, instance, address, key, objnum):
         self.title = "DNode"
         self.kind = "dnode"
-        self.name = f"DNode {objnum} ({print_objtype(instance.dn_type)}{"" if instance.dn_bonuslen == 0 else f", {print_objtype(instance.dn_bonustype)}"})"
-        self.key = f"dnode{objnum}"
+        if key == objnum:
+            self.name = f"DNode {objnum}"
+        else:
+            self.name = f"DNode ({key})"
+        if instance.dn_bonuslen > 0:
+            self.name += f" ({print_objtype(instance.dn_type)}, {print_objtype(instance.dn_bonustype)})"
+        else:
+            self.name += f" ({print_objtype(instance.dn_type)})"
+        #self.name = f"DNode {objnum}"
+        #self.name = f"DNode {objnum} ({key}) ({print_objtype(instance.dn_type)}{"" if instance.dn_bonuslen == 0 else f", {print_objtype(instance.dn_bonustype)}"})"
+        self.key = f"dnode{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None
         self.instance = instance
@@ -301,9 +307,6 @@ class DNodeStruct(ZfsStruct):
             ])
         return self.children
 
-def decode_dnode(data, address):
-    return DNodeStruct(unpack(DNode, data, order=address.endian), address)
-
 class DNodeArrayStruct(ZfsStruct):
     def __init__(self, instance, address, key, objnum):
         self.title = "DNode array"
@@ -316,13 +319,12 @@ class DNodeArrayStruct(ZfsStruct):
         self.address = address
         self.fields = ()
         self.children = None
-        #self.children = [None] * len(self.instance.dnodes)
         self.objnum = objnum
 
     def get_children(self):
         if self.children == None:
             self.children = [
-                DNodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index)
+                DNodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index, self.objnum + index)
                 for index in range(len(self.instance.dnodes))
             ]
         return self.children
@@ -336,6 +338,27 @@ class DNodeArrayStruct(ZfsStruct):
 
 def decode_dnode_array(data, address, key, objnum):
     return DNodeArrayStruct(unpack(DNodeArray, data, order=address.endian), address, key, objnum)
+
+class ZilHeaderStruct(ZfsStruct):
+    def __init__(self, instance, address, key):
+        self.title = "ZIL header"
+        self.kind = "zil_header"
+        self.name = "ZIL header"
+        self.key = f"zil_header{key}"
+        self.relation = "TODO: relation"
+        self.hasLinks = None
+        self.instance = instance
+        self.address = address
+        self.fields = (
+            Field("claim txg", self.instance.zh_claim_txg, "", ()),
+            Field("replay seq", self.instance.zh_replay_seq, "", ()),
+            Field("claim blk seq", self.instance.zh_claim_blk_seq, "", ()),
+            Field("flags", self.instance.zh_flags, "", ()),
+            Field("claim lr seq", self.instance.zh_claim_lr_seq, "", ()),
+        )
+        self.children = [
+            BlockPointer(self.instance.zh_log, self.address.child(), 0)
+        ]
 
 class DslDatasetStruct(ZfsStruct):
     def __init__(self, instance, address, key):
