@@ -126,6 +126,7 @@ class UberblockStruct(ZfsStruct):
             BlockPointer(
                 self.instance.rootbp,
                 (self.address + 40).set_length(128),
-                0
+                0,
+                None,
             ),
         ]

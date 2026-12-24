@@ -6,6 +6,7 @@ from fs_inspector.plugins.zfs_dsl_directory import decode_dsl_directory
 from fs_inspector.plugins.zfs_formatting_utils import display_timestamp, format_bytes_hex
 from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
 from fs_inspector.plugins.zfs_object_array import decode_object_array
+from fs_inspector.plugins.zfs_object_numbers import objnum_range_by_level
 from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
 from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
@@ -42,7 +43,7 @@ def print_objset_type(type):
         case ObjsetType.DMU_OST_NUMTYPES:
             return "Numtypes"
 
-def decode_as_objtype(data, objtype, address, key, objnum):
+def decode_as_objtype(data, objtype, address, key, objnum_range):
     match objtype:
         case DMUObjectType.DMU_OT_OBJECT_DIRECTORY:
             return decode_zap(data, address, key, objtype)
@@ -51,7 +52,7 @@ def decode_as_objtype(data, objtype, address, key, objnum):
         case DMUObjectType.DMU_OT_PACKED_NVLIST:
             return decode_packed_nvlist(data, address, key)
         case DMUObjectType.DMU_OT_DNODE:
-            return decode_dnode_array(data, address, key, objnum)
+            return decode_dnode_array(data, address, key, objnum_range)
         case DMUObjectType.DMU_OT_OBJSET:
             return decode_objset(data, address, key)
         case DMUObjectType.DMU_OT_DSL_DIR:
@@ -111,46 +112,51 @@ def decode_as_objtype(data, objtype, address, key, objnum):
     print(f"Unknown type: {objtype} ({print_objtype(objtype)})")
     return decode_unknown_type(data, address, key)
 
-def decode_compressed_as_objtype(data, compress, objtype, address, key, objnum):
+def decode_compressed_as_objtype(data, compress, objtype, address, key, objnum_range):
     if compress == ZIO_COMPRESS_LZ4:
         length = int.from_bytes(data[:4], byteorder="big")
         decomp_data = lz4.block.decompress(data[4:4+length], uncompressed_size=length*256)
-        return decode_as_objtype(decomp_data, objtype, address.set_length(length).set_compressed(True), key, objnum)
+        return decode_as_objtype(decomp_data, objtype, address.set_length(length).set_compressed(True), key, objnum_range)
     if compress == ZIO_COMPRESS_OFF:
-        return decode_as_objtype(data, objtype, address, key, objnum)
+        return decode_as_objtype(data, objtype, address, key, objnum_range)
     raise NotImplementedError(f"Unsupported compression type: {compress}")
 
 # If a structure is embedded in the compressed data we can't show a source range for it
-def decode_compressed_embedded_as_objtype(data, compress, objtype, address, key, objnum):
+def decode_compressed_embedded_as_objtype(data, compress, objtype, address, key, objnum_range):
     if compress == ZIO_COMPRESS_LZ4:
         length = int.from_bytes(data[:4], byteorder="big")
         decomp_data = lz4.block.decompress(data[4:4+length], uncompressed_size=length*256)
-        return decode_as_objtype(decomp_data, objtype, address.set_length(0).set_compressed(True), key, objnum)
+        return decode_as_objtype(decomp_data, objtype, address.set_length(0).set_compressed(True), key, objnum_range)
     if compress == ZIO_COMPRESS_OFF:
-        return decode_as_objtype(data, objtype, address, key, objnum)
+        return decode_as_objtype(data, objtype, address, key, objnum_range)
     raise NotImplementedError(f"Unsupported compression type: {compress}")
 
-def decode_compressed_indirect(data, compress, address, key, objnum, level):
+def decode_compressed_indirect(data, compress, address, key, objnum_range, level):
     if compress == ZIO_COMPRESS_LZ4:
         length = int.from_bytes(data[:4], byteorder="big")
         decomp_data = lz4.block.decompress(data[4:4+length], uncompressed_size=length*256)
-        return decode_indirect_block(decomp_data, address.set_length(length).set_compressed(True), key, objnum, level)
+        return decode_indirect_block(decomp_data, address.set_length(length).set_compressed(True), key, objnum_range, level)
     if compress == ZIO_COMPRESS_OFF:
         return decode_indirect_block(data, address, key, objnum, level)
     raise NotImplementedError(f"Unsupported compression type: {compress}")
 
 class BlockPointer(ZfsStruct):
-    def __init__(self, blkptr, address, objnum):
+    def __init__(self, blkptr, address, key, objnum_range):
+        self.instance = blkptr
+        self.objnum_range = objnum_range
         self.title = "Block pointer"
         self.kind = "bp"
-        self.key = f"bp{objnum}"
+        if self.is_hole():
+            self.name = "Block pointer (not initialised)"
+        elif objnum_range == None:
+            self.name = f"Block pointer {key}"
+        else:
+            self.name = f"Block pointer, objects {self.objnum_range.print()}"
+        self.key = f"bp{key}"
         self.relation = "TODO: relation"
-        self.instance = blkptr
         self.address = address
         self.dvas = [None, None, None]
-        self.objnum = objnum
         self.hasLinks = False if self.is_hole() else None
-        self.name = "Block pointer (not initialised)" if self.is_hole() else f"Block pointer, objnum={objnum}"
 
     def default(self):
         return self.instance.blkptr[0]
@@ -191,7 +197,7 @@ class BlockPointer(ZfsStruct):
                     self.default().props.compress,
                     self.address.set_offset(0x400_000 + 0x200 * self.default().dvas[index].word2.offset),
                     f"DVA{index}",
-                    self.objnum,
+                    self.objnum_range,
                     self.default().props.level,
                 )
             else:
@@ -201,7 +207,7 @@ class BlockPointer(ZfsStruct):
                     self.default().props.type,
                     self.address.set_offset(0x400_000 + 0x200 * self.default().dvas[index].word2.offset),
                     f"DVA{index}",
-                    self.objnum,
+                    self.objnum_range,
                 )
         return self.dvas[index]
 
@@ -214,7 +220,7 @@ class BlockPointer(ZfsStruct):
                     self.default().props.type,
                     self.address.set_length(0),
                     "embedded",
-                    self.objnum,
+                    self.objnum_range,
                 )
             ]
         return [
@@ -224,10 +230,10 @@ class BlockPointer(ZfsStruct):
         ]
 
 class IndirectBlockStruct(ZfsStruct):
-    def __init__(self, instance, address, key, objnum, level):
-        self.title = f"Indirect block {objnum}"
+    def __init__(self, instance, address, key, objnum_range, level):
+        self.title = "Indirect block"
         self.kind = "indirect"
-        self.name = f"Indirect block, objnum={objnum} ({key})"
+        self.name = f"Indirect block ({key})"
         self.key = f"indirect{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None
@@ -235,7 +241,7 @@ class IndirectBlockStruct(ZfsStruct):
         self.address = address
         self.fields = ()
         self.children = None
-        self.objnum = objnum
+        self.objnum_range = objnum_range
         self.level = level
 
     def get_children(self):
@@ -244,8 +250,8 @@ class IndirectBlockStruct(ZfsStruct):
                 BlockPointer(
                     self.instance.block_pointers[index],
                     (self.address + index * 128).set_length(128).child(),
-                    #self.objnum + index * pow(32, self.level)
-                    self.objnum + index * 32 * pow(1024, self.level-1)
+                    index,
+                    self.objnum_range.subrange(index, 1024),
                 )
                 for index in range(len(self.instance.block_pointers))
             ]
@@ -342,18 +348,23 @@ class DnodeStruct(ZfsStruct):
     def get_children(self):
         if self.children == None:
             self.children = [
-                BlockPointer(self.instance.dn_blkptr[index], self.address.child(), index) #32 * objnum + index)
+                BlockPointer(
+                    self.instance.dn_blkptr[index],
+                    self.address.child(),
+                    index,
+                    objnum_range_by_level(index, self.instance.dn_nlevels) if self.instance.dn_type == DMUObjectType.DMU_OT_DNODE else None,
+                )
                 for index in range(len(self.instance.dn_blkptr))
             ] + ([] if self.instance.dn_bonuslen == 0 else [
-                decode_as_objtype(self.instance.dn_bonus, self.instance.dn_bonustype, self.address, "bonus", self.objnum)
+                decode_as_objtype(self.instance.dn_bonus, self.instance.dn_bonustype, self.address, "bonus", None)
             ])
         return self.children
 
 class DnodeArrayStruct(ZfsStruct):
-    def __init__(self, instance, address, key, objnum):
+    def __init__(self, instance, address, key, objnum_range):
         self.title = "Dnode array"
         self.kind = "dnode_arr"
-        self.name = f"Dnode array, objects {objnum}-{objnum+31} ({key})"
+        self.name = f"Dnode array ({key})"
         self.key = f"dnode_arr{key}"
         self.relation = "TODO: relation"
         self.hasLinks = None
@@ -361,12 +372,12 @@ class DnodeArrayStruct(ZfsStruct):
         self.address = address
         self.fields = ()
         self.children = None
-        self.objnum = objnum
+        self.objnum_range = objnum_range
 
     def get_children(self):
         if self.children == None:
             self.children = [
-                DnodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum + index, self.objnum + index)
+                DnodeStruct(self.instance.dnodes[index], self.address.child(), self.objnum_range.start + index, self.objnum_range.start + index)
                 for index in range(len(self.instance.dnodes))
             ]
         return self.children
@@ -378,8 +389,8 @@ class DnodeArrayStruct(ZfsStruct):
             if self.children[index].instance.dn_type != 0
         ]
 
-def decode_dnode_array(data, address, key, objnum):
-    return DnodeArrayStruct(unpack(DnodeArray, data, order=address.endian), address, key, objnum)
+def decode_dnode_array(data, address, key, objnum_range):
+    return DnodeArrayStruct(unpack(DnodeArray, data, order=address.endian), address, key, objnum_range)
 
 class ZilHeaderStruct(ZfsStruct):
     def __init__(self, instance, address, key):
@@ -399,8 +410,39 @@ class ZilHeaderStruct(ZfsStruct):
             Field("claim lr seq", self.instance.zh_claim_lr_seq, "", ()),
         )
         self.children = [
-            BlockPointer(self.instance.zh_log, self.address.child(), 0)
+            BlockPointer(self.instance.zh_log, self.address.child(), 0, None)
         ]
+
+DS_DIR_OBJ_DESC = "The object number of the DSL directory referencing this dataset"
+DS_PREV_SNAP_OBJ_DESC = "If this dataset represents a filesystem, volume, or clone, this field contains the 64 bit object number for \
+the most recent snapshot taken; this field is zero if no snapshots have been taken.\n\n If this dataset represents a snapshot, this \
+field contains the 64 bit object number for the snapshot taken prior to this snapshot. This field is zero if there are no previous \
+snapshots."
+DS_PREV_SNAP_TXG_DESC = "The transaction group number when the previous snapshot was taken."
+DS_NEXT_SNAP_OBJ_DESC = "This field is only used for datasets representing snapshots. It contains the object number of the dataset \
+which is the most recent snapshot. This field is always zero for datasets representing clones, volumes, or filesystems."
+DS_SNAPNAMES_ZAPOBJ_DESC = "The object number of a ZAP object containing name/value pairs for each snapshot of this dataset. Each pair \
+contains the name of the snapshot and the object number associated with its DSL dataset structure."
+DS_NUM_CHILDREN_DESC = "Always zero if not a snapshot. For snapshots, this is the number of references to this snapshot: 1 (from the \
+next snapshot taken, or from the active dataset if no snapshots have been taken) + the number of clones originating from this snapshot."
+DS_CREATION_TIME_DESC = "Seconds since January 1st 1970 (GMT) when this dataset was created."
+DS_CREATION_TXG_DESC = "The transaction group number in which this dataset was created."
+DS_DEADLIST_OBJ_DESC = "The object number of the deadlist (an array of blkptr's deleted since the last snapshot)."
+DS_REFERENCED_BYTES_DESC = "Unique bytes used by the object set represented by this dataset"
+DS_COMPRESSED_BYTES_DESC = "Number of compressed bytes in the object set represented by this dataset"
+DS_UNCOMPRESSED_BYTES_DESC = "Number of uncompressed bytes in the object set represented by this dataset"
+DS_UNIQUE_BYTES_DESC = "When a snapshot is taken, its initial contents are identical to that of the active copy of the data. As the \
+data changes in the active copy, more and more data becomes unique to the snapshot (the data diverges from the snapshot). As that \
+happens, the amount of data unique to the snapshot increases. The amount of unique snapshot data is stored in this field: it is zero \
+for clones, volumes, and filesystems."
+DS_FSID_GUID_DESC = "64-bit ID that is guaranteed to be unique amongst all currently open datasets. Note, this ID could change \
+between successive dataset opens."
+DS_GUID_DESC = "64-bit global ID for this dataset. This value never changes during the lifetime of the object set."
+DS_FLAGS_DESC = ""
+DS_BP_DESC = "Block pointer containing the location of the object set that this dataset represents."
+DS_NEXT_CLONES_OBJ_DESC = ""
+DS_PROPS_OBJ_DESC = ""
+DS_USERREFS_OBJ_DESC = ""
 
 class DslDatasetStruct(ZfsStruct):
     def __init__(self, instance, address, key):
@@ -413,57 +455,29 @@ class DslDatasetStruct(ZfsStruct):
         self.instance = instance
         self.address = address
         self.fields = (
-            Field("dir obj", self.instance.ds_dir_obj, "Object number of the DSL directory referencing this dataset", ()),
-            Field("prev snap obj", self.instance.ds_prev_snap_obj, "If this dataset represents a filesystem, volume, or \
-clone, this field contains the 64 bit object number for the most recent snapshot \
-taken; this field is zero if no snapshots have been taken.\n\n \
-If this dataset represents a snapshot, this field contains the 64 bit object number for \
-the snapshot taken prior to this snapshot. This field is zero if there are no previous \
-snapshots.", ()),
-            Field("prev snap txg", self.instance.ds_prev_snap_txg, "The transaction group number when the previous snapshot was taken.", ()),
-            Field("next snap obj", self.instance.ds_next_snap_obj, "This field is only used for datasets representing \
-snapshots. It contains the object number of the dataset which is the most recent \
-snapshot. This field is always zero for datasets representing clones, volumes, or \
-filesystems.", ()),
-            Field("snapnames zapobj", self.instance.ds_snapnames_zapobj, "Object number of a ZAP object \
-containing name value pairs for each snapshot of this dataset. Each pair contains \
-the name of the snapshot and the object number associated with its DSL dataset \
-structure.", ()),
-            Field("num children", self.instance.ds_num_children, "Always zero if not a snapshot. For snapshots, this is \
-the number of references to this snapshot: 1 (from the next snapshot taken, or from \
-the active dataset if no snapshots have been taken) + the number of clones \
-originating from this snapshot.", ()),
-            Field("creation time", display_timestamp(self.instance.ds_creation_time), "Seconds since January 1st 1970 (GMT) when this \
-dataset was created.", ()),
-            Field("creation txg", self.instance.ds_creation_txg, "The transaction group number in which this dataset \
-was created.", ()),
-            Field("deadlist obj", self.instance.ds_deadlist_obj, "The object number of the deadlist (an array of blkptr's \
-deleted since the last snapshot).", ()),
-            Field("referenced bytes", self.instance.ds_referenced_bytes, "Unique bytes used by the object set represented by this \
-dataset", ()),
-            Field("compressed bytes", self.instance.ds_compressed_bytes, "Number of compressed bytes in the object set \
-represented by this dataset", ()),
-            Field("uncompressed bytes", self.instance.ds_uncompressed_bytes, "Number of uncompressed bytes in the object set \
-represented by this dataset", ()),
-            Field("unique bytes", self.instance.ds_unique_bytes, "When a snapshot is taken, its initial contents are identical to that of the active copy \
-of the data. As the data changes in the active copy, more and more data becomes \
-unique to the snapshot (the data diverges from the snapshot). As that happens, the \
-amount of data unique to the snapshot increases. The amount of unique snapshot \
-data is stored in this field: it is zero for clones, volumes, and filesystems.", ()),
-            Field("fsid guid", self.instance.ds_fsid_guid, "64 bit ID that is guaranteed to be unique amongst all \
-currently open datasets. Note, this ID could change between successive dataset \
-opens.", ()),
-            Field("guid", self.instance.ds_guid, "64 bit global id for this dataset. This value never changes \
-during the lifetime of the object set.", ()),
-            Field("flags", self.instance.ds_flags, "", ()),
-            Field("block pointer", self.instance.ds_bp, "Block pointer containing the location of the object set that this \
-dataset represents.", ()),
-            Field("next clones obj", self.instance.ds_next_clones_obj, "", ()),
-            Field("props obj", self.instance.ds_props_obj, "", ()),
-            Field("userrefs obj", self.instance.ds_userrefs_obj, "", ()),
+            Field("dir obj", self.instance.ds_dir_obj, DS_DIR_OBJ_DESC, ()),
+            Field("prev snap obj", self.instance.ds_prev_snap_obj, DS_PREV_SNAP_OBJ_DESC, ()),
+            Field("prev snap txg", self.instance.ds_prev_snap_txg, DS_PREV_SNAP_TXG_DESC, ()),
+            Field("next snap obj", self.instance.ds_next_snap_obj, DS_NEXT_SNAP_OBJ_DESC, ()),
+            Field("snapnames zapobj", self.instance.ds_snapnames_zapobj, DS_SNAPNAMES_ZAPOBJ_DESC, ()),
+            Field("num children", self.instance.ds_num_children, DS_NUM_CHILDREN_DESC, ()),
+            Field("creation time", display_timestamp(self.instance.ds_creation_time), DS_CREATION_TIME_DESC, ()),
+            Field("creation txg", self.instance.ds_creation_txg, DS_CREATION_TXG_DESC, ()),
+            Field("deadlist obj", self.instance.ds_deadlist_obj, DS_DEADLIST_OBJ_DESC, ()),
+            Field("referenced bytes", self.instance.ds_referenced_bytes, DS_REFERENCED_BYTES_DESC, ()),
+            Field("compressed bytes", self.instance.ds_compressed_bytes, DS_COMPRESSED_BYTES_DESC, ()),
+            Field("uncompressed bytes", self.instance.ds_uncompressed_bytes, DS_UNCOMPRESSED_BYTES_DESC, ()),
+            Field("unique bytes", self.instance.ds_unique_bytes, DS_UNIQUE_BYTES_DESC, ()),
+            Field("fsid guid", self.instance.ds_fsid_guid, DS_FSID_GUID_DESC, ()),
+            Field("guid", self.instance.ds_guid, DS_GUID_DESC, ()),
+            Field("flags", self.instance.ds_flags, DS_FLAGS_DESC, ()),
+            Field("block pointer", self.instance.ds_bp, DS_BP_DESC, ()),
+            Field("next clones obj", self.instance.ds_next_clones_obj, DS_NEXT_CLONES_OBJ_DESC, ()),
+            Field("props obj", self.instance.ds_props_obj, DS_PROPS_OBJ_DESC, ()),
+            Field("userrefs obj", self.instance.ds_userrefs_obj, DS_USERREFS_OBJ_DESC, ()),
         )
         self.children = [
-            BlockPointer(self.instance.ds_bp, address, 0)
+            BlockPointer(self.instance.ds_bp, address, 0, None)
         ]
 
 def decode_dsl_dataset(data, address, key):
