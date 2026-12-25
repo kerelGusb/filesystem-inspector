@@ -45,7 +45,7 @@ def format_value(value, objtype):
 
 def is_an_object_number(field_name):
     return field_name in ["free_bpobj", "features_for_write", "feature_descriptions", "config", "root_dataset", "features_for_read", "history", 
-    "sync_bplist", "feature_enabled_txg", "empty_bpobj"]
+    "sync_bplist", "feature_enabled_txg", "empty_bpobj", "SA_ATTRS", "DELETE_QUEUE", "ROOT"]
 
 def get_field_description(field_name):
     return ""
@@ -73,7 +73,10 @@ class MicroZapEntry2(ZfsStruct):
             case DMUObjectType.DMU_OT_DSL_DIR_CHILD_MAP:
                 self.objnum_refs = [ObjnumRef("Referenced object", "TODO: relation", self.instance.mze_value)]
             case _:
-                self.objnum_refs = []
+                if is_an_object_number(self.instance.mze_name.strip("\x00")):
+                    self.objnum_refs = [ObjnumRef("Referenced object", "TODO: relation", self.instance.mze_value)]
+                else:
+                    self.objnum_refs = []
 
     def get_objnum_refs(self):
         return self.objnum_refs
