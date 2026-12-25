@@ -6,13 +6,14 @@ from fs_inspector.plugins.zfs_dsl_directory import decode_dsl_directory
 from fs_inspector.plugins.zfs_formatting_utils import display_timestamp, format_bytes_hex
 from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
 from fs_inspector.plugins.zfs_object_array import decode_object_array
-from fs_inspector.plugins.zfs_object_numbers import objnum_range_by_level
+from fs_inspector.plugins.zfs_object_numbers import objnum_range_by_level, path_to_objnum
 from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
-from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
+from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct, remove_tags
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
 from fs_inspector.plugins.zfs_zap import decode_zap
 from fs_inspector.plugins.zfs_zio import print_checksum_function, print_compress_function
-from fs_inspector.core.models import Field
+from fs_inspector.core.models import Field, Link, NodeRef
+from fs_inspector.core.plugin_api import LinkPage
 
 ZIO_COMPRESS_OFF = 2
 ZIO_COMPRESS_LZ4 = 15
@@ -251,7 +252,7 @@ class IndirectBlockStruct(ZfsStruct):
                     self.instance.block_pointers[index],
                     (self.address + index * 128).set_length(128).child(),
                     index,
-                    self.objnum_range.subrange(index, 1024),
+                    self.objnum_range.subrange(index, 1024) if self.objnum_range != None else None,
                 )
                 for index in range(len(self.instance.block_pointers))
             ]
@@ -455,15 +456,15 @@ class DslDatasetStruct(ZfsStruct):
         self.instance = instance
         self.address = address
         self.fields = (
-            Field("dir obj", self.instance.ds_dir_obj, DS_DIR_OBJ_DESC, ()),
-            Field("prev snap obj", self.instance.ds_prev_snap_obj, DS_PREV_SNAP_OBJ_DESC, ()),
-            Field("prev snap txg", self.instance.ds_prev_snap_txg, DS_PREV_SNAP_TXG_DESC, ()),
-            Field("next snap obj", self.instance.ds_next_snap_obj, DS_NEXT_SNAP_OBJ_DESC, ()),
-            Field("snapnames zapobj", self.instance.ds_snapnames_zapobj, DS_SNAPNAMES_ZAPOBJ_DESC, ()),
-            Field("num children", self.instance.ds_num_children, DS_NUM_CHILDREN_DESC, ()),
+            Field("directory object", self.instance.ds_dir_obj, DS_DIR_OBJ_DESC, ()),
+            Field("previous snapshot object", self.instance.ds_prev_snap_obj, DS_PREV_SNAP_OBJ_DESC, ()),
+            Field("previous snapshot txg", self.instance.ds_prev_snap_txg, DS_PREV_SNAP_TXG_DESC, ()),
+            Field("next snapshot object", self.instance.ds_next_snap_obj, DS_NEXT_SNAP_OBJ_DESC, ()),
+            Field("snapnames ZAP object", self.instance.ds_snapnames_zapobj, DS_SNAPNAMES_ZAPOBJ_DESC, ()),
+            Field("number of children", self.instance.ds_num_children, DS_NUM_CHILDREN_DESC, ()),
             Field("creation time", display_timestamp(self.instance.ds_creation_time), DS_CREATION_TIME_DESC, ()),
             Field("creation txg", self.instance.ds_creation_txg, DS_CREATION_TXG_DESC, ()),
-            Field("deadlist obj", self.instance.ds_deadlist_obj, DS_DEADLIST_OBJ_DESC, ()),
+            Field("deadlist object", self.instance.ds_deadlist_obj, DS_DEADLIST_OBJ_DESC, ()),
             Field("referenced bytes", self.instance.ds_referenced_bytes, DS_REFERENCED_BYTES_DESC, ()),
             Field("compressed bytes", self.instance.ds_compressed_bytes, DS_COMPRESSED_BYTES_DESC, ()),
             Field("uncompressed bytes", self.instance.ds_uncompressed_bytes, DS_UNCOMPRESSED_BYTES_DESC, ()),
@@ -472,13 +473,73 @@ class DslDatasetStruct(ZfsStruct):
             Field("guid", self.instance.ds_guid, DS_GUID_DESC, ()),
             Field("flags", self.instance.ds_flags, DS_FLAGS_DESC, ()),
             Field("block pointer", self.instance.ds_bp, DS_BP_DESC, ()),
-            Field("next clones obj", self.instance.ds_next_clones_obj, DS_NEXT_CLONES_OBJ_DESC, ()),
-            Field("props obj", self.instance.ds_props_obj, DS_PROPS_OBJ_DESC, ()),
-            Field("userrefs obj", self.instance.ds_userrefs_obj, DS_USERREFS_OBJ_DESC, ()),
+            Field("next clones object", self.instance.ds_next_clones_obj, DS_NEXT_CLONES_OBJ_DESC, ()),
+            Field("properties object", self.instance.ds_props_obj, DS_PROPS_OBJ_DESC, ()),
+            Field("userrefs object", self.instance.ds_userrefs_obj, DS_USERREFS_OBJ_DESC, ()),
         )
         self.children = [
-            BlockPointer(self.instance.ds_bp, address, 0, None)
+            BlockPointer(self.instance.ds_bp, address, 0, None),
         ]
+
+    def list_links(self, ref, key):
+        if key == "":
+            links = [
+                Link(
+                    child.name,
+                    child.relation,
+                    NodeRef(ref.session_id, ref.context_id, f"{ref.key}{child.key}:"),
+                    child.hasLinks
+                )
+                for child in self.get_visible_children()
+            ]
+            if self.instance.ds_dir_obj != 0:
+                links.append(
+                    Link(
+                        "Directory object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_dir_obj)),
+                    )
+                )
+            if self.instance.ds_prev_snap_obj != 0:
+                links.append(
+                    Link(
+                        "Previous snapshot object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_prev_snap_obj)),
+                    )
+                )
+            if self.instance.ds_next_snap_obj != 0:
+                links.append(
+                    Link(
+                        "Next snapshot object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_next_snap_obj)),
+                    )
+                )
+            if self.instance.ds_snapnames_zapobj != 0:
+                links.append(
+                    Link(
+                        "Snapnames ZAP object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_snapnames_zapobj)),
+                    )
+                )
+            if self.instance.ds_deadlist_obj != 0:
+                links.append(
+                    Link(
+                        "Deadlist object",
+                        "TODO: relation",
+                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_deadlist_obj)),
+                    )
+                )
+            return LinkPage(tuple(links))
+        key_split = key.split(":", maxsplit=1)
+        child_key = remove_tags(key_split[0])
+        for child in self.get_children():
+            if child_key == remove_tags(child.key):
+                return child.list_links(ref, key_split[1])
+        raise NotImplementedError(f"Key not found: {ref.key}")
+
 
 def decode_dsl_dataset(data, address, key):
     return DslDatasetStruct(unpack(DslDataset, data, order=address.endian), address, key)
