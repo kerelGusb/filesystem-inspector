@@ -2,7 +2,7 @@ from caterpillar.py import unpack
 
 from fs_inspector.plugins.zfs_caterpillar import DslDirectory
 from fs_inspector.plugins.zfs_formatting_utils import display_timestamp
-from fs_inspector.plugins.zfs_struct_interface import ZfsStruct
+from fs_inspector.plugins.zfs_struct_interface import ObjnumRef, ZfsStruct
 from fs_inspector.core.models import Field
 from fs_inspector.plugins.zfs_object_numbers import path_to_objnum
 from fs_inspector.core.models import Field, Link, NodeRef
@@ -55,36 +55,17 @@ class DslDirectoryStruct(ZfsStruct):
             Field("pad", self.instance.dd_pad, "", ()),
         )
         self.children = []
+        self.objnum_refs = [
+            ObjnumRef("Head dataset object (DSL dataset)", "TODO: relation", self.instance.dd_head_dataset_obj),
+            ObjnumRef("Parent object (DSL directory)", "TODO: relation", self.instance.dd_parent_obj),
+            ObjnumRef("Origin object (DSL dataset)", "TODO: relation", self.instance.dd_origin_obj),
+            ObjnumRef("Child directory ZAP object", "TODO: relation", self.instance.dd_child_dir_zapobj),
+            ObjnumRef("Properties ZAP object", "TODO: relation", self.instance.dd_props_zapobj),
+            ObjnumRef("Dataset delegation permissions ZAP object", "TODO: relation", self.instance.dd_deleg_zapobj),
+        ]
 
-    def list_links(self, ref, key):
-        if key != "":
-            raise ValueError(f"Key not found: {ref.key}")
-        return LinkPage((
-            ((Link(
-                "Head dataset object (DSL dataset)",
-                "TODO: relation",
-                NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.dd_head_dataset_obj)),
-                None
-            ),) if self.instance.dd_head_dataset_obj != 0 else ()) +
-            ((Link(
-                "Parent object (DSL directory)",
-                "TODO: relation",
-                NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.dd_parent_obj)),
-                None
-            ),) if self.instance.dd_parent_obj != 0 else ()) +
-            ((Link(
-                "Origin object (DSL dataset)",
-                "TODO: relation",
-                NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.dd_origin_obj)),
-                None
-            ),) if self.instance.dd_origin_obj != 0 else ()) +
-            ((Link(
-                "Child directory ZAP object",
-                "TODO: relation",
-                NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.dd_child_dir_zapobj)),
-                None
-            ),) if self.instance.dd_child_dir_zapobj != 0 else ())
-        ))
+    def get_objnum_refs(self):
+        return self.objnum_refs
 
 def decode_dsl_directory(data, address, key):
     return DslDirectoryStruct(unpack(DslDirectory, data, order=address.endian), address, key)

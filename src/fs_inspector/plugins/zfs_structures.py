@@ -8,7 +8,7 @@ from fs_inspector.plugins.zfs_nvpairs import decode_packed_nvlist
 from fs_inspector.plugins.zfs_object_array import decode_object_array
 from fs_inspector.plugins.zfs_object_numbers import objnum_range_by_level, path_to_objnum
 from fs_inspector.plugins.zfs_plain_file_content import decode_plain_file
-from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct, remove_tags
+from fs_inspector.plugins.zfs_struct_interface import Address, ObjnumRef, ZfsStruct
 from fs_inspector.plugins.zfs_unknown_type import decode_unknown_type
 from fs_inspector.plugins.zfs_zap import decode_zap
 from fs_inspector.plugins.zfs_zio import print_checksum_function, print_compress_function
@@ -480,66 +480,16 @@ class DslDatasetStruct(ZfsStruct):
         self.children = [
             BlockPointer(self.instance.ds_bp, address, 0, None),
         ]
+        self.objnum_refs = [
+            ObjnumRef("Directory object", "TODO: relation", self.instance.ds_dir_obj),
+            ObjnumRef("Previous snapshot object", "TODO: relation", self.instance.ds_prev_snap_obj),
+            ObjnumRef("Next snapshot object", "TODO: relation", self.instance.ds_next_snap_obj),
+            ObjnumRef("Snapnames ZAP object", "TODO: relation", self.instance.ds_snapnames_zapobj),
+            ObjnumRef("Deadlist object", "TODO: relation", self.instance.ds_deadlist_obj),
+        ]
 
-    def list_links(self, ref, key):
-        if key == "":
-            links = [
-                Link(
-                    child.name,
-                    child.relation,
-                    NodeRef(ref.session_id, ref.context_id, f"{ref.key}{child.key}:"),
-                    child.hasLinks
-                )
-                for child in self.get_visible_children()
-            ]
-            if self.instance.ds_dir_obj != 0:
-                links.append(
-                    Link(
-                        "Directory object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_dir_obj)),
-                    )
-                )
-            if self.instance.ds_prev_snap_obj != 0:
-                links.append(
-                    Link(
-                        "Previous snapshot object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_prev_snap_obj)),
-                    )
-                )
-            if self.instance.ds_next_snap_obj != 0:
-                links.append(
-                    Link(
-                        "Next snapshot object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_next_snap_obj)),
-                    )
-                )
-            if self.instance.ds_snapnames_zapobj != 0:
-                links.append(
-                    Link(
-                        "Snapnames ZAP object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_snapnames_zapobj)),
-                    )
-                )
-            if self.instance.ds_deadlist_obj != 0:
-                links.append(
-                    Link(
-                        "Deadlist object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.instance.ds_deadlist_obj)),
-                    )
-                )
-            return LinkPage(tuple(links))
-        key_split = key.split(":", maxsplit=1)
-        child_key = remove_tags(key_split[0])
-        for child in self.get_children():
-            if child_key == remove_tags(child.key):
-                return child.list_links(ref, key_split[1])
-        raise NotImplementedError(f"Key not found: {ref.key}")
-
+    def get_objnum_refs(self):
+        return self.objnum_refs
 
 def decode_dsl_dataset(data, address, key):
     return DslDatasetStruct(unpack(DslDataset, data, order=address.endian), address, key)

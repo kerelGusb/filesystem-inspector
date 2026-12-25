@@ -1,5 +1,6 @@
 from fs_inspector.core.models import Field, Link, Node, NodeRef, SourceRange
 from fs_inspector.core.plugin_api import LinkPage
+from fs_inspector.plugins.zfs_object_numbers import path_to_objnum
 
 class Address:
     def __init__(self, input_set, source_id, offset, length, compressed, endian):
@@ -34,6 +35,21 @@ class Address:
         if self.length == 0:
             return ()
         return (SourceRange(self.source_id, self.offset, self.length),)
+
+class ObjnumRef:
+    def __init__(self, name, relation, objnum, hasLinks=None):
+        self.name = name
+        self.relation = relation
+        self.objnum = objnum
+        self.hasLinks = hasLinks
+
+    def get_link(self, ref):
+        return Link(
+            self.name,
+            self.relation,
+            NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, self.objnum)),
+            self.hasLinks,
+        )
 
 def remove_tags(key):
     if not key.endswith(")"):
@@ -75,7 +91,7 @@ class ZfsStruct:
                     child.hasLinks
                 )
                 for child in self.get_visible_children()
-            ]))
+            ] + self.get_links(ref)))
         key_split = key.split(":", maxsplit=1)
         child_key = remove_tags(key_split[0])
         for child in self.get_children():
@@ -88,3 +104,9 @@ class ZfsStruct:
 
     def get_visible_children(self):
         return self.get_children()
+
+    def get_objnum_refs(self):
+        return []
+
+    def get_links(self, ref):
+        return [objnum_ref.get_link(ref) for objnum_ref in self.get_objnum_refs() if objnum_ref.objnum != 0]

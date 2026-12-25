@@ -1,7 +1,7 @@
 from caterpillar.py import unpack
 
 from fs_inspector.core.plugin_api import LinkPage
-from fs_inspector.plugins.zfs_struct_interface import Address, ZfsStruct
+from fs_inspector.plugins.zfs_struct_interface import Address, ObjnumRef, ZfsStruct
 from fs_inspector.plugins.zfs_caterpillar import *
 from fs_inspector.core.models import Field, Link, NodeRef
 from fs_inspector.plugins.zfs_dmu_object_types import DMUObjectType
@@ -45,7 +45,7 @@ def format_value(value, objtype):
 
 def is_an_object_number(field_name):
     return field_name in ["free_bpobj", "features_for_write", "feature_descriptions", "config", "root_dataset", "features_for_read", "history", 
-    "creation_version", "sync_bplist", "feature_enabled_txg", "empty_bpobj"]
+    "sync_bplist", "feature_enabled_txg", "empty_bpobj"]
 
 def get_field_description(field_name):
     return ""
@@ -67,36 +67,16 @@ class MicroZapEntry2(ZfsStruct):
         )
         self.children = []
         self.objtype = objtype
-
-    def list_links(self, ref, key):
-        match self.objtype:
+        match objtype:
             case DMUObjectType.DMU_OT_DIRECTORY_CONTENTS:
-                if key != "":
-                    raise ValueError(f"Key not found: {ref.key}")
-                # object number is stored in the low 48 bits
-                path = path_to_objnum(ref.key, self.instance.mze_value & 0x0000FFFFFFFFFFFF)
-                return LinkPage((
-                    Link(
-                        "Referenced object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path),
-                        None
-                    ),
-                ))
+                self.objnum_refs = [ObjnumRef("Referenced object", "TODO: relation", self.instance.mze_value & 0x0000FFFFFFFFFFFF)]
             case DMUObjectType.DMU_OT_DSL_DIR_CHILD_MAP:
-                if key != "":
-                    raise ValueError(f"Key not found: {ref.key}")
-                path = path_to_objnum(ref.key, self.instance.mze_value)
-                return LinkPage((
-                    Link(
-                        "Referenced object",
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path),
-                        None
-                    ),
-                ))
+                self.objnum_refs = [ObjnumRef("Referenced object", "TODO: relation", self.instance.mze_value)]
             case _:
-                return LinkPage(())
+                self.objnum_refs = []
+
+    def get_objnum_refs(self):
+        return self.objnum_refs
 
 class MicroZap2(ZfsStruct):
     def __init__(self, instance, address, key, objtype):
@@ -262,6 +242,7 @@ class ZapLeaf2(ZfsStruct):
         self.address = address
         self.fields = None
         self.children = []
+        self.objnum_refs = None
 
     def get_bytes_from_array_chunks(self, head_index):
         res = b""
@@ -272,7 +253,7 @@ class ZapLeaf2(ZfsStruct):
         res += curr_chunk.la_array
         return res
 
-    def get_fields(self, ref):
+    def get_fields(self, ref=None):
         if self.fields != None:
             pass
         fields = []
@@ -289,22 +270,14 @@ class ZapLeaf2(ZfsStruct):
         self.fields = ZapLeafHeader2(self.instance.leaf_header, self.address.child()).fields + tuple(fields)
         return self.fields
 
-    def list_links(self, ref, key):
-        if key != "":
-            raise ValueError(f"Key not found: {ref.key}")
-        fields = self.get_fields(ref)
-        links = []
-        for field in fields:
-            if is_an_object_number(field.name):
-                links.append(
-                    Link(
-                        field.name,
-                        "TODO: relation",
-                        NodeRef(ref.session_id, ref.context_id, path_to_objnum(ref.key, field.value)),
-                        None
-                    )
-                )
-        return LinkPage(tuple(links))
+    def get_objnum_refs(self):
+        if self.objnum_refs == None:
+            self.objnum_refs = [
+                ObjnumRef(field.name, "TODO: relation", int(field.value))
+                for field in self.get_fields()
+                if is_an_object_number(field.name)
+            ]
+        return self.objnum_refs
 
 def decode_zap(data, address, key, objtype):
     block_type = data[:8]
