@@ -146,24 +146,24 @@ def inode_node(
 
     size_parts = ((0x04, 4), (0x6C, 4)) if inode.file_type() == "regular file" else ((0x04, 4),)
     fields = [
-        field("mode", oct(inode.mode), "Unix type and permission bits", (0x00, 2)),
-        field("file_type", inode.file_type(), "Derived from mode bits", (0x00, 2)),
-        field("uid_low", inode.uid_low, "Low 16 bits of owner UID", (0x02, 2)),
-        field("gid_low", inode.gid_low, "Low 16 bits of owner GID", (0x18, 2)),
-        field("size", inode.size(), "Logical size in bytes", *size_parts),
-        field("access_time", inode.access_time, "Unix seconds", (0x08, 4)),
-        field("change_time", inode.change_time, "Unix seconds", (0x0C, 4)),
-        field("modification_time", inode.modification_time, "Unix seconds", (0x10, 4)),
-        field("deletion_time", inode.deletion_time, "Unix seconds", (0x14, 4)),
-        field("link_count", inode.link_count, "Hard-link count", (0x1A, 2)),
-        field("allocated_sectors_512", inode.allocated_sectors_512, "Allocated 512-byte sectors", (0x1C, 4)),
-        field("flags", f"0x{inode.flags:08X}", "Inode flags", (0x20, 4)),
-        field("generation", inode.generation, "NFS generation", (0x64, 4)),
-        field("file_acl_block", inode.file_acl_block, "Extended-attribute block", (0x68, 4)),
+        field("mode", oct(inode.mode), "Octal mode. The upper bits encode the object type and the last three digits give owner, group and other permissions.", (0x00, 2)),
+        field("file_type", inode.file_type(), "Object type decoded from the high four bits of mode. It determines how to interpret the block area.", (0x00, 2)),
+        field("uid_low", inode.uid_low, "Low 16 bits of the numeric owner ID. Higher bits may be stored separately.", (0x02, 2)),
+        field("gid_low", inode.gid_low, "Low 16 bits of the owning group ID. Higher bits may be stored separately.", (0x18, 2)),
+        field("size", inode.size(), "Logical length in bytes, including holes. For regular files the reader combines the low and high 32-bit parts.", *size_parts),
+        field("access_time", inode.access_time, "Last recorded access in Unix seconds. Mount options can suppress updates.", (0x08, 4)),
+        field("change_time", inode.change_time, "Last inode status change in Unix seconds. Changing permissions, ownership or content can update this time.", (0x0C, 4)),
+        field("modification_time", inode.modification_time, "Last modification of file contents or directory entries in Unix seconds.", (0x10, 4)),
+        field("deletion_time", inode.deletion_time, "Deletion time in Unix seconds. Zero normally means no deletion has been recorded.", (0x14, 4)),
+        field("link_count", inode.link_count, "Count of directory entries pointing to this inode, including dot entries for directories.", (0x1A, 2)),
+        field("allocated_sectors_512", inode.allocated_sectors_512, "Storage charged to this inode in units of 512 bytes, including indirect blocks. Holes need no data blocks.", (0x1C, 4)),
+        field("flags", f"0x{inode.flags:08X}", "Behavior flags. For example, 0x10 prevents changes and 0x20 restricts writes to appending.", (0x20, 4)),
+        field("generation", inode.generation, "Version used in file handles to distinguish successive uses of the same inode number.", (0x64, 4)),
+        field("file_acl_block", inode.file_acl_block, "Block holding external extended attributes, including possible access control lists. Zero means no external block.", (0x68, 4)),
     ]
     if inode.file_type() == "directory":
         fields.append(
-            field("directory_acl_block", inode.size_high_or_directory_acl, "Directory ACL block", (0x6C, 4))
+            field("directory_acl_block", inode.size_high_or_directory_acl, "Legacy directory ACL slot, normally unused. Regular files reuse these bytes for the high part of the file size.", (0x6C, 4))
         )
     if inode.file_type() in ("directory", "regular file") and inode.flags == 0:
         labels = tuple(f"direct_block_{i}" for i in range(12)) + (
@@ -171,10 +171,10 @@ def inode_node(
             "double_indirect_block",
             "triple_indirect_block",
         )
-        descriptions = ("Direct data block number",) * 12 + (
-            "Single-indirect pointer block number",
-            "Double-indirect pointer block number",
-            "Triple-indirect pointer block number",
+        descriptions = ("Block holding file or directory data directly. Zero means no allocated block here.",) * 12 + (
+            "Block containing an array of data block numbers. Zero means the table is absent.",
+            "Block pointing to single-indirect tables, two lookups away from data. Zero means unused.",
+            "Block pointing to double-indirect tables, three lookups away from data. Zero means unused.",
         )
         fields.extend(
             field(label, pointer, descriptions[i], (0x28 + 4 * i, 4))
@@ -182,7 +182,7 @@ def inode_node(
         )
     else:
         fields.append(
-            field("block_map_raw", inode.block_map, "Type-dependent inode data", (0x28, 60))
+            field("block_map_raw", inode.block_map, "Raw 60-byte area interpreted according to inode type and flags. A short symbolic link may store its target here.", (0x28, 60))
         )
     diagnostics = []
     if inode.file_type() in ("directory", "regular file"):

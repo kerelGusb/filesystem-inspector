@@ -156,11 +156,11 @@ def directory_entry_node(entry, source_id, ref):
         title,
         "ext2.directory_entry",
         (
-            field("inode_number", entry.inode_number, 0, 4, "Referenced inode number; zero means unused"),
-            field("record_length", entry.record_length, 4, 2, "On-disk record length"),
-            field("name_length", len(entry.name), 6, 1, "Name length in bytes"),
-            field("file_type", DIRECTORY_TYPES[entry.file_type], 7, 1, "Stored directory-entry type"),
-            field("name", entry.name, 8, len(entry.name), "Raw name bytes; encoding is not assumed"),
+            field("inode_number", entry.inode_number, 0, 4, "Inode referenced by this name. Zero marks an unused directory slot."),
+            field("record_length", entry.record_length, 4, 2, "Distance in bytes to the next record or block boundary, including the header, name and padding."),
+            field("name_length", len(entry.name), 6, 1, "Bytes in the name, excluding padding. A character may occupy several bytes."),
+            field("file_type", DIRECTORY_TYPES[entry.file_type], 7, 1, "Type hint stored with the name so readers can identify directories without reading each inode. Code 0 means unknown."),
+            field("name", entry.name, 8, len(entry.name), "Filename bytes in the parent directory. The filesystem does not specify a character encoding."),
         ),
         (SourceRange(source_id, offset, entry.record_length),),
     )

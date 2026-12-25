@@ -106,16 +106,16 @@ class Ext2FileBlockReader:
 
 def file_block_node(block, source_id, block_size, ref):
     fields = [
-        Field("logical_block", block.logical_index, "Zero-based file block index"),
-        Field("logical_offset", block.logical_offset, "Byte offset within the file"),
-        Field("length", block.length, "File bytes in this block"),
+        Field("logical_block", block.logical_index, "Position of this block in the file, counting from zero regardless of physical placement."),
+        Field("logical_offset", block.logical_offset, "Starting byte in the file, calculated by multiplying the logical block index by block size."),
+        Field("length", block.length, "File bytes covered by this block, limited by the remaining length up to the end of the file."),
     ]
     if block.indirect_pointer_range is not None:
         fields.append(
             Field(
                 "single_indirect_block",
                 block.indirect_block or 0,
-                "Pointer block number; zero means the block is sparse",
+                "Filesystem block holding the single-indirect pointer table. Zero means this table is absent.",
                 (block.indirect_pointer_range,),
             )
         )
@@ -123,7 +123,7 @@ def file_block_node(block, source_id, block_size, ref):
         Field(
             "physical_block",
             block.physical_block or 0,
-            "Data block number; zero means no physical bytes",
+            "Filesystem block containing this part of the file. A zero pointer represents a hole that reads as zeros.",
             (block.pointer_range,),
         )
     )
