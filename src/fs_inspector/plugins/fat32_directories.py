@@ -1,6 +1,7 @@
 from collections import OrderedDict
 
-from fs_inspector.core.models import Field, Node, SourceRange
+from fs_inspector.core.models import Node, SourceRange
+from fs_inspector.plugins.fat32_descriptions import fat_field, long_name
 from fs_inspector.plugins.fat32_table import Fat32ChainReader
 
 
@@ -64,7 +65,7 @@ class Fat32DirectoryEntry:
     def node(self, source_id, ref):
         raw_range = (SourceRange(source_id, self.offset, 32),)
         if self.end:
-            return Node(ref, self.title(), "directory_end", (Field("Marker", "00", ranges=(SourceRange(source_id, self.offset, 1),)),), raw_range)
+            return Node(ref, self.title(), "directory_end", (fat_field("Marker", "00", ranges=(SourceRange(source_id, self.offset, 1),)),), raw_range)
         if self.long_record:
             fields = []
             for name, value, relative, size in (
@@ -74,20 +75,20 @@ class Fat32DirectoryEntry:
                 ("Short-name checksum", self.data[13], 13, 1),
                 ("First cluster", int.from_bytes(self.data[26:28], "little"), 26, 2),
             ):
-                fields.append(Field(name, value, ranges=(SourceRange(source_id, self.offset + relative, size),)))
+                fields.append(fat_field(name, value, descriptions=long_name, ranges=(SourceRange(source_id, self.offset + relative, size),)))
             parts = tuple(SourceRange(source_id, self.offset + relative, size) for relative, size in ((1, 10), (14, 12), (28, 4)))
-            fields.append(Field("UTF-16 name fragment", lfn_bytes(self.data).decode("utf-16-le", errors="replace"), ranges=parts))
+            fields.append(fat_field("UTF-16 name fragment", lfn_bytes(self.data).decode("utf-16-le", errors="replace"), ranges=parts))
             return Node(ref, self.title(), "lfn", tuple(fields), raw_range)
         name_ranges = tuple(SourceRange(source_id, offset + relative, size) for offset in self.name_parts for relative, size in ((1, 10), (14, 12), (28, 4)))
         fields = [
-            Field("Name", self.name, ranges=name_ranges or (SourceRange(source_id, self.offset, 11),)),
-            Field("Short name (CP437)", self.short_name, ranges=(SourceRange(source_id, self.offset, 11),)),
-            Field("Attributes", f"0x{self.attributes:02X}", ranges=(SourceRange(source_id, self.offset + 11, 1),)),
-            Field("First cluster", self.first_cluster, ranges=(SourceRange(source_id, self.offset + 20, 2), SourceRange(source_id, self.offset + 26, 2))),
-            Field("File size", self.size, ranges=(SourceRange(source_id, self.offset + 28, 4),)),
+            fat_field("Name", self.name, ranges=name_ranges or (SourceRange(source_id, self.offset, 11),)),
+            fat_field("Short name (CP437)", self.short_name, ranges=(SourceRange(source_id, self.offset, 11),)),
+            fat_field("Attributes", f"0x{self.attributes:02X}", ranges=(SourceRange(source_id, self.offset + 11, 1),)),
+            fat_field("First cluster", self.first_cluster, ranges=(SourceRange(source_id, self.offset + 20, 2), SourceRange(source_id, self.offset + 26, 2))),
+            fat_field("File size", self.size, ranges=(SourceRange(source_id, self.offset + 28, 4),)),
         ]
         for name, relative in (("Creation time (raw)", 14), ("Creation date (raw)", 16), ("Access date (raw)", 18), ("Modification time (raw)", 22), ("Modification date (raw)", 24)):
-            fields.append(Field(name, int.from_bytes(self.data[relative:relative + 2], "little"), ranges=(SourceRange(source_id, self.offset + relative, 2),)))
+            fields.append(fat_field(name, int.from_bytes(self.data[relative:relative + 2], "little"), ranges=(SourceRange(source_id, self.offset + relative, 2),)))
         diagnostics = list(self.diagnostics)
         if self.deleted:
             diagnostics.append("Deleted directory slot; its former data chain is not followed")

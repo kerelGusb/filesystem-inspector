@@ -2,7 +2,8 @@ from collections import OrderedDict
 from uuid import uuid4
 from fs_inspector.core.namespace import NamespaceEntry, NamespacePage
 
-from fs_inspector.core.models import Context, Field, Link, Node, NodeRef, SourceRange
+from fs_inspector.core.models import Context, Link, Node, NodeRef, SourceRange
+from fs_inspector.plugins.fat32_descriptions import fat_field
 from fs_inspector.core.plugin_api import FilesystemPlugin, FilesystemSession, LinkPage, PluginDescriptor, ProbeCandidate, ProbeResult
 from fs_inspector.plugins.fat32_boot import Fat32BootSector, Fat32FsInfo, Fat32Layout, boot_node
 from fs_inspector.plugins.fat32_data import Fat32FileReader
@@ -164,7 +165,11 @@ class Fat32Session(FilesystemSession):
         if kind == "fat":
             copy = args[0]
             offset = self.layout.fat_offset(copy)
-            fields = (Field("Copy index", copy), Field("Active for chain traversal", copy == self.layout.active_fat), Field("FAT entries for this volume", self.layout.cluster_count + 2))
+            fields = (
+                fat_field("Copy index", copy),
+                fat_field("Active for chain traversal", copy == self.layout.active_fat),
+                fat_field("FAT entries for this volume", self.layout.cluster_count + 2),
+            )
             return Node(ref, f"FAT copy {copy}", "fat", fields, (SourceRange(self.source_id, offset, self.boot.fat_sectors * 512),))
         if kind == "fatentry":
             copy, cluster = args
@@ -172,7 +177,12 @@ class Fat32Session(FilesystemSession):
             raw = self.table.raw_entry(copy, cluster)
             value = raw & 0x0FFFFFFF
             label = "Reserved FAT entry" if cluster < 2 else entry_kind(value)
-            fields = (Field("Entry index", cluster), Field("Raw 32-bit value", f"0x{raw:08X}", ranges=(SourceRange(self.source_id, offset, 4),)), Field("Lower 28 bits", f"0x{value:07X}"), Field("Meaning", label))
+            fields = (
+                fat_field("Entry index", cluster),
+                fat_field("Raw 32-bit value", f"0x{raw:08X}", ranges=(SourceRange(self.source_id, offset, 4),)),
+                fat_field("Lower 28 bits", f"0x{value:07X}"),
+                fat_field("Meaning", label),
+            )
             diagnostics = []
             if self.layout.mirrored and any((self.table.raw_entry(other, cluster) & 0x0FFFFFFF) != value for other in range(self.boot.fat_count)):
                 diagnostics.append("Mirrored FAT copies disagree for this entry; traversal uses FAT 0")
@@ -182,7 +192,11 @@ class Fat32Session(FilesystemSession):
         if kind == "directory":
             cluster = args[0]
             offset = self.layout.cluster_offset(cluster)
-            fields = (Field("First cluster", cluster), Field("Cluster size", self.layout.cluster_size), Field("FAT used", self.layout.active_fat))
+            fields = (
+                fat_field("First cluster", cluster),
+                fat_field("Cluster size", self.layout.cluster_size),
+                fat_field("FAT used", self.layout.active_fat),
+            )
             return Node(ref, "Root directory" if cluster == self.boot.root_cluster else f"Directory at cluster {cluster}", "directory", fields, (SourceRange(self.source_id, offset, self.layout.cluster_size),))
         if kind == "dirent":
             return self.entry(*args).node(self.source_id, ref)
@@ -191,7 +205,11 @@ class Fat32Session(FilesystemSession):
         cluster = args[0]
         offset = self.layout.cluster_offset(cluster)
         span = SourceRange(self.source_id, offset, self.layout.cluster_size)
-        return Node(ref, f"Raw cluster {cluster}", "cluster", (Field("Physical cluster", cluster), Field("Bytes", self.layout.cluster_size, ranges=(span,))), (span,))
+        fields = (
+            fat_field("Physical cluster", cluster),
+            fat_field("Bytes", self.layout.cluster_size, ranges=(span,)),
+        )
+        return Node(ref, f"Raw cluster {cluster}", "cluster", fields, (span,))
 
     def reserved_offset(self, sector):
         if sector in (0, 0xFFFF) or sector >= self.boot.reserved_sectors:

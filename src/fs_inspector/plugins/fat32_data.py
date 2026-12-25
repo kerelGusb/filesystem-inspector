@@ -1,4 +1,5 @@
-from fs_inspector.core.models import Field, Node, SourceRange
+from fs_inspector.core.models import Node, SourceRange
+from fs_inspector.plugins.fat32_descriptions import fat_field
 from fs_inspector.plugins.fat32_table import Fat32ChainReader, entry_kind
 
 
@@ -13,10 +14,10 @@ class Fat32FileCluster:
     def node(self, source_id, ref):
         span = SourceRange(source_id, self.offset, self.length)
         fields = (
-            Field("Logical cluster index", self.index),
-            Field("Physical cluster", self.cluster),
-            Field("Physical offset", self.offset),
-            Field("File bytes in this cluster", self.length, ranges=(span,)),
+            fat_field("Logical cluster index", self.index),
+            fat_field("Physical cluster", self.cluster),
+            fat_field("Physical offset", self.offset),
+            fat_field("File bytes in this cluster", self.length, ranges=(span,)),
         )
         return Node(ref, f"File cluster {self.index} (physical {self.cluster})", "file_cluster", fields, (span,), self.diagnostics)
 

@@ -1,4 +1,5 @@
-from fs_inspector.core.models import Field, Node, SourceRange
+from fs_inspector.core.models import Node, SourceRange
+from fs_inspector.plugins.fat32_descriptions import fat_field
 
 
 BPB_FIELDS = (
@@ -94,16 +95,16 @@ class Fat32Layout:
 def boot_node(boot, layout, source_id, ref, offset=0):
     fields = []
     for name, relative, size in BPB_FIELDS:
-        fields.append(Field(name, getattr(boot, name), ranges=(SourceRange(source_id, offset + relative, size),)))
+        fields.append(fat_field(name, getattr(boot, name), ranges=(SourceRange(source_id, offset + relative, size),)))
     fields.extend((
-        Field("Volume label", boot.volume_label, ranges=(SourceRange(source_id, offset + 71, 11),)),
-        Field("Type label", boot.type_label, "Informational only; format is determined from cluster count", (SourceRange(source_id, offset + 82, 8),)),
-        Field("Cluster size", layout.cluster_size),
-        Field("Data clusters", layout.cluster_count),
-        Field("Data area offset", layout.data_sector * 512),
-        Field("Active FAT", layout.active_fat),
-        Field("FAT mirroring", layout.mirrored),
-        Field("Signature", boot.data[510:512].hex(), ranges=(SourceRange(source_id, offset + 510, 2),)),
+        fat_field("Volume label", boot.volume_label, ranges=(SourceRange(source_id, offset + 71, 11),)),
+        fat_field("Type label", boot.type_label, ranges=(SourceRange(source_id, offset + 82, 8),)),
+        fat_field("Cluster size", layout.cluster_size),
+        fat_field("Data clusters", layout.cluster_count),
+        fat_field("Data area offset", layout.data_sector * 512),
+        fat_field("Active FAT", layout.active_fat),
+        fat_field("FAT mirroring", layout.mirrored),
+        fat_field("Signature", boot.data[510:512].hex(), ranges=(SourceRange(source_id, offset + 510, 2),)),
     ))
     diagnostics = []
     if offset and boot.data[11:90] != layout.boot.data[11:90]:
@@ -126,7 +127,7 @@ class Fat32FsInfo:
         for name, relative in (("lead_signature", 0), ("struct_signature", 484), ("free_count", 488), ("next_free", 492), ("trail_signature", 508)):
             value = getattr(self, name)
             display = "Unknown" if name in ("free_count", "next_free") and value == 0xFFFFFFFF else value
-            fields.append(Field(name, display, ranges=(SourceRange(source_id, offset + relative, 4),)))
+            fields.append(fat_field(name, display, ranges=(SourceRange(source_id, offset + relative, 4),)))
         diagnostics = ["FSInfo counters are hints; allocation is read from the FAT"]
         if (self.lead_signature, self.struct_signature, self.trail_signature) != (0x41615252, 0x61417272, 0xAA550000):
             diagnostics.append("Invalid FSInfo signatures")
