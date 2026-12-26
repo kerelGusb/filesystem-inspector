@@ -40,6 +40,14 @@ LINK_PAGE_SIZE = 64
 PAGINATION_HINT = "The related file is on a later page. Choose Show more to reveal it."
 
 
+class FieldTable(QTableWidget):
+    value_width_limit = 320
+
+    def sizeHintForColumn(self, column):
+        width = super().sizeHintForColumn(column)
+        return min(width, self.value_width_limit) if column == 1 else width
+
+
 class _PendingOpen:
     def __init__(self, controller, future, paths=()):
         self.controller = controller
@@ -125,7 +133,8 @@ class MainWindow(QMainWindow):
         self.file_tree.itemActivated.connect(self._file_activated)
         self.file_tree.itemClicked.connect(self._file_activated)
 
-        self.field_table = QTableWidget(0, 4, self)
+        self.field_table = FieldTable(0, 4, self)
+        self.field_table.setWordWrap(False)
         self.field_table.setHorizontalHeaderLabels(("Field", "Value", "Offset", "Bytes"))
         self.field_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.field_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
