@@ -9,3 +9,13 @@ dist/
 *.md
 *.[pP][dD][fF]
 /docs/diagrams/
+/fixtures/btrfs_demo.img
+/fixtures/btrfs_cow.img
+/fixtures/btrfs_small.img
+/fixtures/btrfs_raid1_*.img
+/fixtures/btrfs_compressed.img
+/tests/
+/fixtures/*.py
+/fixtures/*.json
+/fixtures/*_reference/
+/fixtures/reference/
