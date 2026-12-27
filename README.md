@@ -1,21 +1,29 @@
 # Filesystem Inspector
 
-A read-only desktop viewer for ext2 and FAT32 filesystem images. Open an image to inspect structures, decoded fields, and their source bytes in HEX/ASCII.
+Filesystem Inspector is a read-only desktop app for exploring ext2, FAT32, and Btrfs images. Each filesystem has its own plugin and uses the same interface.
 
-Requires Python 3.10–3.15. On Windows PowerShell:
+Select a file to see its metadata in the structure tree. Select a field to highlight the corresponding bytes in the hex viewer.
+
+## Installation and launch
+
+Use Python 3.10 to 3.15. Run these commands from the project directory to install all three plugins and start the app.
+
+### Windows (PowerShell)
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python -m pip install -e .
+.\.venv\Scripts\python -m pip install ".[btrfs]"
 .\.venv\Scripts\python -m fs_inspector
 ```
 
-On Linux or macOS, use `.venv/bin/python` instead of `.\.venv\Scripts\python`.
+### Linux and macOS
 
-Choose **File → Open image** and select `fixtures/ext2_demo.img`. Expand the superblock, block group 0, root inode, `docs`, and `large.bin` to inspect its data blocks. `fixtures/ext2_features.img` also contains hard links and sparse data. Selecting a field highlights its bytes in the HEX view.
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install ".[btrfs]"
+.venv/bin/python -m fs_inspector
+```
 
-For FAT32, open `fixtures/fat32_demo.img` and expand **FAT32 boot sector → Root directory**. The example contains nested directories, long names (including Cyrillic), empty and fragmented files, and `many_entries` for pagination. Expand a file entry to inspect its data clusters. Boot fields, FSInfo, the backup boot sector, both FAT copies, and raw directory records are also available.
+For subsequent launches, run only the last command for your platform.
 
-The ext2 profile uses 1 KiB blocks, 128-byte inodes, linear directories, and direct or single-indirect file blocks. FAT32 supports volume images starting at offset 0, 512-byte sectors, clusters from 512 bytes to 32 KiB, and one or two FAT copies. Short names use CP437; long names use UTF-16. Partition tables, other FAT formats, and deleted-file recovery are not implemented. Chain inspection is limited to 65,536 clusters and directory inspection to 1,048,576 records. Images are never modified.
-
-After updating the project, run `python -m pip install -e .` again to refresh plugin registration.
+Choose **File > Open images...** and select a filesystem image. For a Btrfs filesystem spanning multiple devices, select the device images together.
