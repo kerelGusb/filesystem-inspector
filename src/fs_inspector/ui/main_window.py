@@ -578,7 +578,9 @@ class MainWindow(QMainWindow):
             )
             for column, value in enumerate(cells):
                 item = QTableWidgetItem(value)
-                if field.description:
+                if column == 1 and self.field_table.fontMetrics().horizontalAdvance(value) + 10 > self.field_table.value_width_limit:
+                    item.setToolTip(f"{value}\n\n{field.description}".rstrip())
+                elif field.description:
                     item.setToolTip(field.description)
                 self.field_table.setItem(row, column, item)
         self.field_table.clearSelection()
